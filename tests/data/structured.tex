@@ -1,0 +1,21 @@
+% Rebuild from this directory with pdflatex structured.tex, then
+% pdftoppm -r 300 -gray -png structured.pdf structured
+\documentclass[12pt]{article}
+\usepackage{amsmath}
+\usepackage[paperwidth=90mm,paperheight=45mm,margin=3mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$\displaystyle #1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{\frac{1}{1+\frac{1}{x}}}
+\sample{\frac{\sqrt{x+1}}{2}}
+\sample{\sqrt{\frac{x+2}{y-1}}}
+\sample{\sqrt{1+\sqrt{x}}}
+\sample{\frac{\frac{1}{2}}{\frac{3}{4}}}
+\sample{\begin{pmatrix}1&2\\3&4\end{pmatrix}}
+\sample{A=\begin{bmatrix}1&0&0\\0&1&0\\0&0&1\end{bmatrix}}
+\sample{\begin{pmatrix}a&b&c\\d&e&f\end{pmatrix}}
+\sample{\begin{bmatrix}-1\\2\\3\end{bmatrix}}
+\sample{\begin{aligned}x+y&=3\\2x-y&=1\end{aligned}}
+\sample{\begin{aligned}x&=\frac{a}{b}\\y&=\sqrt{t}\end{aligned}}
+\sample{\begin{aligned}x&=1\\y&=2\\z&=3\end{aligned}}
+\end{document}

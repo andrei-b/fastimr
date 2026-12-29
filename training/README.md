@@ -126,3 +126,57 @@ The benchmark covers a narrow range of synthetic TeX layouts and fonts.
 Accuracy on scans is unknown. For example, on YAGF's scanned
 [convergence radius](https://github.com/andrei-b/YAGF/blob/253288e7dbed0b49681ac6f042780d13e0a972cc/tests/data/math/regressions/formulas/convergence-radius.png),
 display mode read `\frac{x}{2}` for `\frac{\pi}{2}` with 0.97 confidence.
+
+## Structured equations in 0.4
+
+The display parser groups the widest enclosing bars and radicals first, then
+processes their arguments recursively. For a bracketed matrix it separates
+rows and columns using whitespace and reads the cells in row order. Multiline
+mode finds pairs of horizontal strokes in equals signs and cuts between
+equation rows. It reuses the line and display readers.
+
+The new cell model starts from `line.onnx` with the same frozen convolutional
+layers as the fragment model. Its training data contains 6,000 individual
+entries rendered at 144, 216 and 288 dpi. Excluding training strings left 185
+validation entries at 360 dpi. Epoch two was the first with 185 exact matches.
+Exporting verifies PyTorch and ONNX Runtime predictions at all six widths.
+
+Use the environment described above plus the TeX package `amsmath`. The
+export command replaces the local matrix model. The evaluation commands
+also work with the bundled model.
+
+```sh
+export PYTHONPATH="$PWD/src"
+python training/cells.py build/cells
+python training/train.py build/cells --fragments --epochs 8
+python training/export.py build/cells/fragments.pt src/fastimr/models/cells.onnx
+python training/structured.py build/structured
+python training/structured.py build/structured --score dev
+python training/structured.py build/structured --score validation
+python training/structured.py build/structured --score test
+```
+
+The development split contains 216 formulas. We used another 600 validation
+formulas to check the layout rules, including thin fraction bars at low
+resolution. The generator excludes complete formulas already seen in an
+earlier split. Individual entries, fonts and layout templates recur.
+
+### Held-out structured equations
+
+Each category has 50 new formulas at each of 144, 216, 288 and 360 dpi. A
+single incorrect entry or row counts as a miss for the entire formula.
+The comparison ignores spaces and includes rejections in the denominator.
+
+| Layout | Correct | Rejected |
+| --- | ---: | ---: |
+| Nested fractions and roots | 198/200 | 1 |
+| Round and square bracket matrices | 199/200 | 0 |
+| Aligned equations | 200/200 | 0 |
+| Total | 597/600 (99.5%) | 1 |
+
+The nested failures involved a missing inner fraction. One matrix entry
+was read as `1` instead of `14`. The test covers two levels of nesting,
+matrices with two to four rows and one to four columns, and blocks with
+two or three equalities. These are clean synthetic TeX examples. The score
+does not estimate accuracy on scans, arbitrary fonts or handwritten notes.
+The separate 300 dpi regression fixtures come from `tests/data/structured.tex`.

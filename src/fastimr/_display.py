@@ -1,10 +1,16 @@
-"""Segment one typeset display into symbols and horizontal CTC fragments."""
+"""Segment a nested expression or a bracketed matrix into horizontal CTC fragments."""
 from dataclasses import dataclass
 
 import numpy as np
 from PIL import Image, ImageOps
 
 from . import _line
+
+
+@dataclass
+class Layout:
+    tokens: list[str | np.ndarray]
+    is_matrix: bool
 
 
 @dataclass(eq=False)
@@ -86,7 +92,7 @@ def symbol(m):
         if all(b-a < .42*m.w and abs(((a+b)/2-m.left)/m.w - (.81 - .62*(y-m.top)/m.h)) < .23
                for a, b, y in m.runs):
             return "int"
-    if top > .24 and bottom < .25 and m.w > .65*m.h:
+    if top > .24 and bottom < .25 and m.w > .46*m.h:
         # The overbar starts to the right of the hook, at the top of the sign.
         if any(y <= m.top + .08*m.h and a > m.left + .24*m.h
                and b >= m.right - 1 and b-a >= .24*m.w for a, b, y in m.runs):
@@ -95,43 +101,42 @@ def symbol(m):
 
 
 def structures(marks):
-    """Group each sign with its arguments, consuming each mark at most once."""
+    """Claim the widest enclosing structure before inspecting its arguments."""
     free = set(marks)
     groups = []
-    for m in sorted(marks, key=lambda mark: -mark.h):
+    for m in sorted(marks, key=lambda mark: (-mark.w, -mark.h, mark.left)):
         if m not in free:
             continue
         kind = symbol(m)
-        if not kind:
-            continue
         if kind == "sqrt":
             args = [[c for c in free if c.left > m.left and c.right <= m.right + 1
-                     and c.top > m.top and c.bottom <= m.bottom + 1]]
+                     and c.top > m.top and c.bottom <= m.bottom + max(1, .05*m.h)]]
             if not args[0]:
                 continue
-        else:
-            if kind == "sum":
-                near = [c for c in free if m.left - .3*m.w < (c.left+c.right)/2 < m.right + .3*m.w]
-                lower = [c for c in near if c.top >= m.bottom]
-                upper = [c for c in near if c.bottom <= m.top]
-            else:
-                near = [c for c in free if m.left + .46*m.w < c.left < m.right + .41*m.w]
-                lower = [c for c in near if c.top > m.top + .67*m.h]
-                upper = [c for c in near if c.bottom < m.top + .33*m.h]
+        elif kind == "sum":
+            near = [c for c in free if m.left - .3*m.w < (c.left+c.right)/2 < m.right + .3*m.w]
+            lower = [c for c in near if c.top >= m.bottom]
+            upper = [c for c in near if c.bottom <= m.top]
             args = [lower, upper]
+        elif kind == "int":
+            near = [c for c in free if m.left + .46*m.w < c.left < m.right + .41*m.w]
+            lower = [c for c in near if c.top > m.top + .67*m.h]
+            upper = [c for c in near if c.bottom < m.top + .33*m.h]
+            args = [lower, upper]
+        elif m.w >= max(7, 5*m.h) or (m.h == 2 and m.w >= 7):
+            # A one-pixel fraction rule can straddle two raster rows. The
+            # numerator and denominator below still have to fit the bar.
+            column = [c for c in free if c is not m and m.left-1 <= c.left and c.right <= m.right+1]
+            above = [c for c in column if c.bottom < m.top]
+            below = [c for c in column if c.top > m.bottom]
+            if not above or not below or len(above)+len(below) != len(column):
+                continue
+            kind, args = "frac", [above, below]
+        else:
+            continue
         groups.append((m.left, kind, args))
         free.difference_update([m], *args)
 
-    # Examine wider bars first, so minus signs in a numerator are not dividers.
-    for m in sorted(free, key=lambda mark: -mark.w):
-        if m not in free or m.w < max(7, 6*m.h):
-            continue
-        column = [c for c in free if c is not m and m.left-1 <= c.left and c.right <= m.right+1]
-        above = [c for c in column if c.bottom < m.top]
-        below = [c for c in column if c.top > m.bottom]
-        if above and below and len(above)+len(below) == len(column):
-            groups.append((m.left, "frac", [above, below]))
-            free.difference_update([m], column)
     if not groups:
         return []
     parts = []
@@ -177,6 +182,100 @@ def connector(marks):
     return None
 
 
+def delimiter(mark, height):
+    """Identify a tall opening or closing round or square delimiter."""
+    if mark.h < .90*height or mark.w > .31*height or mark.w < 3:
+        return None
+    middle = [a+b for a, b, y in mark.runs if abs(y-mark.top-.5*mark.h) < .1*mark.h]
+    opening = sum(middle) / len(middle) < mark.left + mark.right
+    ends = [(a, b) for a, b, y in mark.runs if y <= mark.top+2 or y >= mark.bottom-3]
+    if max(b-a for a, b in ends) > .72*mark.w:
+        return opening, "bmatrix"
+    # The tips of a parenthesis point toward the matrix entries.
+    if all(((a+b) > mark.left + mark.right) == opening for a, b in ends):
+        return opening, "pmatrix"
+    return None
+
+
+def bands(marks, gap, axis):
+    """Group overlapping projections, bridging short gaps within cells."""
+    start, end = axis
+    groups = []
+    edge = None
+    for m in sorted(marks, key=start):
+        if edge is None or start(m)-edge > gap:
+            groups.append([])
+            edge = end(m)
+        groups[-1].append(m)
+        edge = max(edge, end(m))
+    return groups
+
+
+def matrix(marks, height):
+    """Find a bracketed rectangular grid, optionally with a left or right side."""
+    sides = [(m, side) for m in marks if (side := delimiter(m, height))]
+    if len(sides) != 2:
+        return None
+    (left, (opening, kind)), (right, other) = sorted(sides, key=lambda pair: pair[0].left)
+    if not opening or other != (False, kind):
+        return None
+    cells = [m for m in marks if left.left < m.left < right.left]
+    if not cells:
+        return []
+    rows = bands(cells, .24*max(m.h for m in cells), (lambda m: m.top, lambda m: m.bottom))
+    if not 2 <= len(rows) <= 6:
+        return []
+    pitch = height / len(rows)
+    columns = bands(cells, .46*pitch, (lambda m: m.left, lambda m: m.right))
+    if len(columns) > 6:
+        return []
+    before = [m for m in marks if m.left < left.left]
+    after = [m for m in marks if m.left > right.left]
+    tokens = [before] if before else []
+    tokens.append(r"\begin{" + kind + "}")
+    for i, row in enumerate(rows):
+        if i:
+            tokens.append(r"\\")
+        for j, column in enumerate(columns):
+            cell = [m for m in row if m in column]
+            if not cell:
+                return []
+            if j:
+                tokens.append("&")
+            tokens.append(cell)
+    tokens.append(r"\end{" + kind + "}")
+    if after:
+        tokens.append(after)
+    return tokens
+
+
+def expression(gray, marks, depth=0):
+    """Return LaTeX tokens interleaved with image fragments in reading order."""
+    parts = structures(marks)
+    if not parts:
+        return [fragment(gray, marks)] if depth else None
+    if depth >= 4:
+        return None
+    tokens = []
+    for kind, args in parts:
+        if kind == "text":
+            tokens.append(connector(args[0]) or fragment(gray, args[0]))
+            continue
+        tokens.append("\\" + kind)
+        for i, children in enumerate(args):
+            if not children:
+                continue
+            if kind in ("int", "sum"):
+                tokens.append("_^"[i])
+            inner = expression(gray, children, depth+1)
+            if inner is None:
+                return None
+            tokens.extend(["{", *inner, "}"])
+        if kind in ("int", "sum"):
+            tokens.append(" ")
+    return tokens
+
+
 def prepare(image):
     gray = ImageOps.autocontrast(image.convert("L"))
     box = gray.point(lambda v: 255 if v < 190 else 0).getbbox()
@@ -187,29 +286,16 @@ def prepare(image):
     if h < 14 or h > 1024 or w > 8192 or w > 32*h:
         return None
     marks = components(gray < 190)
-    if len(marks) > 160:
+    if not marks or len(marks) > 160:
         return None
-    parts = structures(marks)
-    if not parts:
+    grid = matrix(marks, h)
+    if grid is None:
+        tokens = expression(gray, marks)
+    else:
+        tokens = [part if isinstance(part, str) else fragment(gray, part) for part in grid]
+    if not tokens or any(t is None for t in tokens):
         return None
-    tokens = []
-    for kind, args in parts:
-        if kind == "text":
-            op = connector(args[0])
-            tokens.append(op or fragment(gray, args[0]))
-            continue
-        tokens.append("\\" + kind)
-        for i, marks in enumerate(args):
-            if not marks:
-                continue
-            if kind in ("int", "sum"):
-                tokens.append("_^"[i])
-            tokens.extend(["{", fragment(gray, marks), "}"])
-        if kind in ("int", "sum"):
-            tokens.append(" ")
-    if any(t is None for t in tokens):
-        return None
-    return tokens
+    return Layout(tokens, is_matrix=grid is not None)
 
 
 def assemble(layout, readings):
@@ -220,15 +306,21 @@ def assemble(layout, readings):
     relations = ("=", "<", ">", r"\leq", r"\geq", r"\neq", r"\times")
     incomplete = relations + ("+", "-", " ")
     text, scores = [], []
-    for word in words:
+    for i, word in enumerate(words):
         if isinstance(word, str):
             text.append(word)
         else:
             value, score = word
-            # A fragment next to a structure may end in an operator, as in
-            # x= followed by a radical. A numerator or limit must be complete.
-            if text and text[-1] == "{" and (value.startswith(relations) or value.endswith(incomplete)):
-                return None
+            # Operators may join a fragment to another structure, but cannot
+            # start or end the entire argument of a fraction or matrix cell.
+            if text and (text[-1] in ("{", "&", r"\\") or text[-1].startswith(r"\begin")):
+                if value.startswith(relations):
+                    return None
+            if i+1 < len(words) and isinstance(words[i+1], str):
+                following = words[i+1]
+                if following in ("}", "&", r"\\") or following.startswith(r"\end"):
+                    if value.endswith(incomplete):
+                        return None
             text.append(value)
             scores.append(score)
     latex = "".join(text)
@@ -240,8 +332,25 @@ def assemble(layout, readings):
 class DisplayReader:
     def __init__(self, path):
         self.model = _line.LineReader(path)
+        self.cells_path = path.with_name("cells.onnx")
+        self.cells = None
 
     def read(self, layouts):
-        images = [token for layout in layouts for token in layout if not isinstance(token, str)]
-        readings = iter(self.model.read(images, fragment=True))
-        return [assemble(layout, readings) for layout in layouts]
+        # A matrix can have dozens of fragments. Keep batches bounded, and
+        # only load the cell model when a grid has actually been detected.
+        results = [None] * len(layouts)
+        matrices, displays = [], []
+        for i, layout in enumerate(layouts):
+            if layout.is_matrix:
+                matrices.append(i)
+            else:
+                displays.append(i)
+        if matrices and self.cells is None:
+            self.cells = _line.LineReader(self.cells_path)
+        for indices, model in ((matrices, self.cells), (displays, self.model)):
+            images = [t for i in indices for t in layouts[i].tokens if not isinstance(t, str)]
+            readings = (item for start in range(0, len(images), 64)
+                        for item in model.read(images[start:start+64], fragment=True))
+            for i in indices:
+                results[i] = assemble(layouts[i].tokens, readings)
+        return results

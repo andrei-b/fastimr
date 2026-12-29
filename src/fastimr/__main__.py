@@ -9,8 +9,8 @@ from . import Reader
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("inline", "line", "display"), default="inline",
-                        help="short inline math (default), a single line, or a structured display")
+    parser.add_argument("--mode", choices=("inline", "line", "display", "multiline"), default="inline",
+                        help="short inline math (default), one line, a structured display or multiple equations")
     parser.add_argument("images", nargs="+", help="image files, one expression per crop")
     args = parser.parse_args()
     try:

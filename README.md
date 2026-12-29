@@ -1,9 +1,9 @@
 # FastIMR
 
 FastIMR turns a cropped image of printed mathematics into LaTeX on the CPU.
-Version 0.3 adds an opt-in display reader for stacked fractions, square roots,
-sums and integrals. The package includes the ONNX weights for all three readers
-and works offline after installation.
+Version 0.4 adds nested fractions and roots, bracketed matrices and a
+multiline reader for systems of equations. The package includes all ONNX
+weights and works offline after installation.
 
 ## Install from source
 
@@ -16,21 +16,22 @@ python -m pip install .
 ## Read an equation
 
 Use display mode for a crop with a two-dimensional layout. For example, the
-third sample has a sum on the left and a fraction on the right.
+sample below has a fraction inside a square root.
 
 ```python
 from fastimr import Reader
 
 reader = Reader(mode="display")
-result = reader.recognize("tests/data/display-3.png")
+result = reader.recognize("tests/data/structured-03.png")
 if result is not None:
-    print(result.latex)  # \sum_{i=1}^{n} i=\frac{n(n+1)}{2}
+    print(result.latex)  # \sqrt{\frac{x+2}{y-1}}
 ```
 
 From the terminal you can choose a reader for each batch.
 
 ```sh
-fastimr --mode display tests/data/display-3.png tests/data/display-4.png
+fastimr --mode display tests/data/structured-07.png tests/data/display-4.png
+fastimr --mode multiline tests/data/structured-11.png
 fastimr --mode line tests/data/line-7.png tests/data/line-8.png
 ```
 
@@ -40,10 +41,11 @@ fastimr --mode line tests/data/line-7.png tests/data/line-8.png
 | --- | --- | --- |
 | `inline` (default) | Short expressions, especially a base with a subscript or superscript | Ranked LaTeX readings and a score for whether the crop contains math |
 | `line` | One printed equation or expression containing an operator | A single LaTeX reading and a confidence score |
-| `display` | One printed formula with stacked fractions, square roots, sums or integrals | A single LaTeX reading and a confidence score |
+| `display` | Fractions, roots, sums, integrals and bracketed matrices | One expression, including `pmatrix` or `bmatrix` for a grid |
+| `multiline` | Two to eight equations in one crop, with one equals sign per row | An `aligned` environment with one row per equation |
 
 `Reader()` and `fastimr image.png` continue to use the original inline model.
-Only the selected model loads. Reuse a reader for multiple images. All modes
+Reuse a reader for multiple images. All modes
 accept file paths or Pillow images, including dark ink on a transparent background.
 
 ```python
@@ -58,8 +60,8 @@ for result in reader.recognize_many(["first.png", "second.png"]):
 ```
 
 The CLI prints a JSON array with one result per input, in order. Each result
-includes `latex`, `confidence`, `math_score` and `alternatives`. Line and display modes
-assume the input is already a formula, so `math_score` is `null` and `alternatives` is
+includes `latex`, `confidence`, `math_score` and `alternatives`. Outside inline mode,
+FastIMR assumes the input is already a formula, so `math_score` is `null` and `alternatives` is
 empty. Confidence is a model score and can be high for an incorrect reading.
 
 All modes return `None` in Python or `null` in JSON for blank, excessively wide
@@ -67,24 +69,42 @@ or rejected crops. Unreadable files raise an error. Inline mode requires a math
 score of at least 0.90. Line mode requires a confidence of at least 0.80, an
 interior operator, balanced parentheses and a complete final operand.
 
+## Reading structured equations
+
+Use `amsmath` when typesetting matrices and aligned equations. For example,
+the multiline sample above produces the following LaTeX inside math mode.
+
+```tex
+\begin{aligned}x&=\frac{a}{b}\\y&=\sqrt{t}\end{aligned}
+```
+
+- **Nested expressions** can contain fractions inside roots and roots inside
+  fractions. The parser stops at four levels. The benchmark covers two.
+- **Matrices** need matching square brackets or parentheses, two to six rows,
+  one to six columns and a simple entry in each cell. Keep a clear gap between
+  columns. The cell model loads when the reader detects a grid.
+- **Multiline crops** need clear vertical gaps. The reader locates equals signs,
+  separates rows, and uses line or display recognition for each. If a row
+  fails, the whole block returns `None`. Confidence is the lowest row score.
+
 ## Limits
 
 Display mode looks for a fraction bar with ink above and below, a radical with
-an overbar, or a large sum or integral sign. It then reads the surrounding
+an overbar, a large sum or integral sign, or paired matrix delimiters. It then reads the surrounding
 expressions with a separate model. Its confidence is the lowest fragment
 score. The score does not measure whether the layout was parsed correctly.
 A crop with no detected structure returns no reading. Use line mode for
 ordinary equations such as `x² + 2x + 1 = (x + 1)²`.
 
-Line and display modes support Latin letters, digits, parentheses, `+ − × = < > ≤ ≥ ≠`,
+Line, display and multiline modes support Latin letters, digits, parentheses, `+ − × = < > ≤ ≥ ≠`,
 selected Greek letters (`α β γ δ θ λ μ π σ φ ω Δ Ω`) and single-character scripts
 (`0–9`, `i j k m n`). Use inline mode for isolated terms such as `x²`.
 Keep the full equation in the crop and remove equation numbers and nearby text.
 
-Use clean, horizontal crops with dark print on a light background. Display
-mode targets one level of structure and short limits. Page segmentation,
-nested fractions or radicals, matrices, nested scripts, indexed roots and
-multiple rows are outside the training scope. An unsupported
+Use clean, horizontal crops with dark print on a light background. Small
+fraction bars can merge with nearby glyphs or disappear at low resolution.
+Page segmentation, nested scripts, indexed roots, empty matrix cells and
+equations split across continuation lines are unsupported. An unsupported
 formula may still produce plausible-looking LaTeX. Review the output against
 the source, especially for similar characters such as `1`, `i` and `l`.
 

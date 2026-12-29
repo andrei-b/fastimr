@@ -64,7 +64,7 @@ def render(out, samples, seed):
     typeset(out, labels, r)
 
 
-def typeset(out, labels, rng, *, rows=32, dpi=144,
+def typeset(out, labels, rng, *, rows=32, dpi=144, amsmath=False,
             styles=("", "", "", "", r"\boldmath ", r"\small ", r"\large "), math_styles=("",)):
     out.mkdir(parents=True, exist_ok=True)
     if 1024 % rows or dpi % 72:
@@ -78,9 +78,10 @@ def typeset(out, labels, rng, *, rows=32, dpi=144,
 \usepackage[paperwidth=420bp,paperheight=1024bp,margin=0bp]{geometry}
 \pagestyle{empty}
 \setlength{\parindent}{0pt}
-\setlength{\topskip}{0pt}
-\begin{document}
-\offinterlineskip"""]
+\setlength{\topskip}{0pt}"""]
+        if amsmath:
+            lines.append(r"\usepackage{amsmath}")
+        lines.extend([r"\begin{document}", r"\offinterlineskip"])
         for i, expr in enumerate(labels.values()):
             if i and i % rows == 0:
                 lines.append(r"\newpage")
