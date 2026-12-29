@@ -36,7 +36,7 @@ def latex(ids):
                    for c in (SYMBOLS[i] for i in ids)).strip()
 
 
-def decode(logits):
+def decode(logits, *, fragment=False):
     """Collapse CTC runs and discard incomplete or low-confidence lines."""
     scores = probabilities(logits)
     path = scores.argmax(axis=1)
@@ -54,7 +54,7 @@ def decode(logits):
     confidence = float(np.exp(np.log(peaks).mean()))
     parts = [SYMBOLS[i] for i in ids]
     operators = "+-×=<>≤≥≠"
-    if confidence < .80 or not any(c in operators for c in parts[1:-1]):
+    if confidence < .80 or (not fragment and not any(c in operators for c in parts[1:-1])):
         return None
     depth = 0
     operand = False
@@ -67,7 +67,7 @@ def decode(logits):
                 return None
             depth -= 1
         elif part in operators:
-            if not operand and part not in "+-":
+            if not operand and part not in "+-" and not (fragment and i == 0):
                 return None
             operand = False
         elif part.startswith(("_", "^")):
@@ -75,7 +75,7 @@ def decode(logits):
                 return None
         else:
             operand = True
-    if depth or not operand:
+    if depth or (not fragment and not operand):
         return None
     return latex(ids), confidence
 
@@ -91,7 +91,7 @@ class LineReader:
         if self.session.get_modelmeta().custom_metadata_map.get("symbols") != " ".join(SYMBOLS):
             raise ValueError("Incompatible FastIMR line vocabulary")
 
-    def read(self, images):
+    def read(self, images, *, fragment=False):
         # A bidirectional LSTM sees right padding. Keep padding independent
         # of neighboring images by batching only identical width buckets.
         groups = {}
@@ -102,5 +102,5 @@ class LineReader:
             batch = np.stack([images[i] for i in indices])
             logits, = self.session.run(["logits"], {"image": batch})
             for i, row in zip(indices, logits, strict=True):
-                results[i] = decode(row)
+                results[i] = decode(row, fragment=fragment)
         return results

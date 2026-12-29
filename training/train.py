@@ -40,8 +40,9 @@ class LineModel(nn.Module):
         return self.decode(self.encode(image))
 
     @torch.no_grad()
-    def transfer(self):
-        path = Path(_engine.__file__).parent / "models/inline-book-paired.onnx"
+    def transfer(self, fragments=False):
+        path = Path(_engine.__file__).parent / "models"
+        path /= "line.onnx" if fragments else "inline-book-paired.onnx"
         graph = onnx.load(path).graph
         tensors = {x.name: torch.from_numpy(numpy_helper.to_array(x).copy()) for x in graph.initializer}
         convs = [n for n in graph.node if n.op_type == "Conv"]
@@ -60,6 +61,10 @@ class LineModel(nn.Module):
         # Start with the shared baseline glyph logits, leaving the new classes trainable.
         matrix = next(n for n in graph.node if n.op_type == "MatMul")
         weight = tensors[matrix.input[1]].T
+        if fragments:
+            self.head.weight.copy_(weight)
+            self.head.bias.copy_(tensors["head.bias"])
+            return
         for i, char in enumerate(_line.SYMBOLS):
             if i == 0 or char in _engine.GLYPHS:
                 idx = 0 if i == 0 else 1 + _engine.GLYPHS.index(char)
@@ -124,16 +129,22 @@ def train(args):
     torch.manual_seed(42)
     rng = random.Random(42)
     model = LineModel()
-    model.transfer()
+    model.transfer(args.fragments)
     train_dir = args.data / "train"
     training_labels = set(json.loads((train_dir / "labels.json").read_text()).values())
+    limits = sorted(args.data.glob("limits-*")) if args.fragments else []
+    for folder in limits:
+        training_labels.update(json.loads((folder / "labels.json").read_text()).values())
     dev = cache(model, args.data / "dev", exclude=training_labels)
     data = cache(model, train_dir, rng)
+    for folder in limits:
+        data.extend(cache(model, folder, rng))
     if args.mixed:
         data.extend(cache(model, args.data / "mixed", rng))
         dev.extend(cache(model, args.data / "validation"))
     print("cached", sum(len(y) for _, y in data), int(time.monotonic() - start), flush=True)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=.002)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=.001 if args.fragments else .002)
+    checkpoint = "fragments.pt" if args.fragments else "mixed.pt" if args.mixed else "line.pt"
     best = -1
     for epoch in range(args.epochs):
         model.train()
@@ -153,7 +164,7 @@ def train(args):
         print(epoch+1, round(float(np.mean(losses)), 4), exact, total, int(time.monotonic()-start), flush=True)
         if exact > best:
             best = exact
-            torch.save(model.state_dict(), args.data / ("mixed.pt" if args.mixed else "line.pt"))
+            torch.save(model.state_dict(), args.data / checkpoint)
         if epoch + 1 in (8, 15):
             optimizer.param_groups[0]["lr"] *= .4
 
@@ -162,5 +173,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path)
     parser.add_argument("--epochs", type=int, default=20)
-    parser.add_argument("--mixed", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mixed", action="store_true")
+    mode.add_argument("--fragments", action="store_true")
     train(parser.parse_args())

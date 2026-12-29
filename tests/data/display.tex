@@ -1,0 +1,17 @@
+% Rebuild from this directory with pdflatex display.tex, then
+% pdftoppm -r 300 -gray -png display.pdf display
+\documentclass[12pt]{article}
+\usepackage[paperwidth=95mm,paperheight=30mm,margin=3mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$\displaystyle #1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{\frac{1}{2}+\frac{1}{4}=\frac{3}{4}}
+\sample{\sqrt{x+1}=3}
+\sample{\sum_{i=1}^{n} i=\frac{n(n+1)}{2}}
+\sample{\int_{0}^{1} x\,dx=\frac{1}{2}}
+\sample{\int x^{2}\,dx}
+\sample{\sum_{j=2}^{m} a_{j}}
+\sample{\sqrt{x^{2}+y^{2}}}
+\sample{\frac{x+2}{y-1}=3}
+\sample{\int_{a}^{b} 2t\,dt}
+\end{document}

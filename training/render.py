@@ -61,8 +61,17 @@ def render(out, samples, seed):
         if expr not in seen:
             seen.add(expr)
             labels[f"{len(labels):05}.png"] = expr
+    typeset(out, labels, r)
+
+
+def typeset(out, labels, rng, *, rows=32, dpi=144,
+            styles=("", "", "", "", r"\boldmath ", r"\small ", r"\large "), math_styles=("",)):
+    out.mkdir(parents=True, exist_ok=True)
+    if 1024 % rows or dpi % 72:
+        raise ValueError("Use row counts dividing 1024 and resolutions in multiples of 72 dpi")
     # TeX points are converted to PDF points by using bp for page and row sizes.
-    rows = 32
+    height = 1024 // rows
+    scale = dpi // 72
     with TemporaryDirectory() as tmp:
         path = Path(tmp)
         lines = [r"""\documentclass[12pt]{article}
@@ -75,23 +84,24 @@ def render(out, samples, seed):
         for i, expr in enumerate(labels.values()):
             if i and i % rows == 0:
                 lines.append(r"\newpage")
-            style = r.choice(["", "", "", "", r"\boldmath ", r"\small ", r"\large "])
-            lines.append(r"\vbox to 32bp{\vfil\hbox to 420bp{\hfil " + style +
-                         "$" + tex(expr) + r"$\hfil}\vfil}")
+            style = rng.choice(styles)
+            math = rng.choice(math_styles) if len(math_styles) > 1 else math_styles[0]
+            lines.append(r"\vbox to %dbp{\vfil\hbox to 420bp{\hfil " % height + style +
+                         "$" + math + tex(expr) + r"$\hfil}\vfil}")
         lines.append(r"\end{document}")
         (path / "lines.tex").write_text("\n".join(lines))
         subprocess.run(["pdflatex", "-no-shell-escape", "-interaction=nonstopmode",
                         "-halt-on-error", "lines.tex"], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
-        subprocess.run(["mutool", "draw", "-q", "-r", "144", "-c", "gray", "-o",
+        subprocess.run(["mutool", "draw", "-q", "-r", str(dpi), "-c", "gray", "-o",
                         "sheet%d.pgm", "lines.pdf"], cwd=tmp, check=True)
         for i, name in enumerate(labels):
             if i % rows == 0:
                 with Image.open(path / f"sheet{i//rows+1}.pgm") as page:
                     sheet = page.copy()
-            y = (i % rows) * 64
-            crop = sheet.crop((0, y, 840, y + 64))
+            y = (i % rows) * height * scale
+            crop = sheet.crop((0, y, 420 * scale, y + height * scale))
             box = crop.point(lambda v: 255 if v < 230 else 0).getbbox()
-            if not box or min(box[:2]) == 0 or box[2] == 840 or box[3] == 64:
+            if not box or min(box[:2]) == 0 or box[2] == 420 * scale or box[3] == height * scale:
                 raise ValueError(f"Clipped line {i}: {labels[name]}, {box}")
             crop.crop(box).save(out / name, compress_level=1)
     (out / "labels.json").write_text(json.dumps(labels, ensure_ascii=False, indent=2))

@@ -72,3 +72,57 @@ The font families also occur in training. The results describe controlled
 synthetic inputs and cannot estimate accuracy on historical scans, handwriting
 or arbitrary printed pages. The nine 300 dpi examples in `tests/data` are
 separate regression checks. Their source is in `tests/data/lines.tex`.
+
+## Display reader in 0.3
+
+Display mode groups connected ink into radicals, fraction bars, sums and
+integrals by stroke position. It sends the remaining pieces to a dedicated
+CTC model. This model starts from the bundled line weights and keeps the
+convolutional layers frozen. The layout rules and the neural model run on the
+CPU. Only the neural model is stored in `fragments.onnx`.
+
+Use the training environment above. The display commands require pdfLaTeX
+and MuPDF. The export replaces the local fragment model.
+
+```sh
+export PYTHONPATH="$PWD/src"
+python training/display.py build/display
+python training/train.py build/display --fragments --epochs 6
+python training/export.py build/display/fragments.pt src/fastimr/models/fragments.onnx
+python training/display.py build/display --equations
+python training/benchmark.py build/display --mode display
+python training/benchmark.py build/display --mode line --equations
+```
+
+Training used 9,400 TeX fragments and 2,880 additional small glyphs at 144,
+216 and 288 dpi. After excluding training strings, 132 validation fragments
+remained. The first epoch scored 132/132 and later epochs tied. The exporter
+compares PyTorch with ONNX Runtime for every supported input width.
+
+We used 240 and 600 complete equations during development. The second set
+exposed confusion between small upper limits such as `n` and `m`. Adding the
+small glyphs improved that set from 572 to 595 correct. Both development
+sets are excluded from the following test.
+
+### Held-out display equations
+
+The generator samples 50 unique formulas per category at each of 144, 216,
+288 and 360 dpi. It excludes previously generated full expressions. Individual
+fragments can recur. Exact matches ignore spaces and count rejections as misses.
+
+| Layout | Correct in display mode | Rejected in display mode |
+| --- | ---: | ---: |
+| Stacked fractions | 200/200 | 0 |
+| Square roots | 200/200 | 0 |
+| Sums | 200/200 | 0 |
+| Integrals | 190/200 | 10 |
+| Total | 790/800 (98.75%) | 10 |
+
+All ten rejections were integrals at 144 dpi. Line mode scored 0/800 because
+its vocabulary cannot express these structures. The nine 300 dpi regression
+fixtures in `tests/data/display.tex` also exercise combinations of structures.
+
+The benchmark covers a narrow range of synthetic TeX layouts and fonts.
+Accuracy on scans is unknown. For example, on YAGF's scanned
+[convergence radius](https://github.com/andrei-b/YAGF/blob/253288e7dbed0b49681ac6f042780d13e0a972cc/tests/data/math/regressions/formulas/convergence-radius.png),
+display mode read `\frac{x}{2}` for `\frac{\pi}{2}` with 0.97 confidence.

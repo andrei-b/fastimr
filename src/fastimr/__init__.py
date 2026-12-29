@@ -1,4 +1,4 @@
-"""Read cropped inline expressions and single-line equations on the CPU."""
+"""Read cropped mathematics on the CPU."""
 
 from dataclasses import dataclass
 from os import PathLike
@@ -7,7 +7,7 @@ from typing import Iterable
 
 from PIL import Image
 
-from . import _engine, _line
+from . import _display, _engine, _line
 
 __all__ = ["Reader", "Reading", "Result"]
 Crop = str | PathLike[str] | Image.Image
@@ -35,6 +35,8 @@ def _prepare(crop: Crop, mode: str):
         rgba = crop.convert("RGBA")
         crop = Image.new("RGB", rgba.size, "white")
         crop.paste(rgba, mask=rgba.getchannel("A"))
+    if mode == "display":
+        return _display.prepare(crop)
     if mode == "line":
         return _line.prepare(crop)
     try:
@@ -53,11 +55,13 @@ class Reader:
             self._reader = _engine.Reader(models / "inline-book-paired.onnx")
         elif mode == "line":
             self._reader = _line.LineReader(models / "line.onnx")
+        elif mode == "display":
+            self._reader = _display.DisplayReader(models / "fragments.onnx")
         else:
-            raise ValueError("mode must be 'inline' or 'line'")
+            raise ValueError("mode must be 'inline', 'line' or 'display'")
 
     def _result(self, output) -> Result | None:
-        if self._mode == "line":
+        if self._mode in ("line", "display"):
             if output is None:
                 return None
             latex, confidence = output

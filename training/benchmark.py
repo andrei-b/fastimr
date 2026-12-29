@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 
 from fastimr import Reader
+from display import KINDS
 from render import tex
 
 
@@ -24,6 +25,17 @@ def labels(folder):
     return json.loads((folder / "labels.json").read_text())
 
 
+def benchmark_displays(root, mode):
+    reader = Reader(mode=mode)
+    for name in KINDS:
+        cases = {}
+        for dpi in (144, 216, 288, 360):
+            folder = root / f"test-{dpi}" / name
+            cases.update({folder / path: label for path, label in labels(folder).items()})
+        print(name, mode, end=" ", flush=True)
+        evaluate(reader, cases)
+
+
 def benchmark(root, mode):
     seen = set()
     for split in ("train", "dev", "mixed", "validation"):
@@ -40,6 +52,10 @@ def benchmark(root, mode):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path)
-    parser.add_argument("--mode", choices=["line", "inline"], default="line")
+    parser.add_argument("--mode", choices=["line", "inline", "display"], default="line")
+    parser.add_argument("--equations", action="store_true", help="evaluate the display dataset")
     args = parser.parse_args()
-    benchmark(args.data, args.mode)
+    if args.equations or args.mode == "display":
+        benchmark_displays(args.data, args.mode)
+    else:
+        benchmark(args.data, args.mode)
