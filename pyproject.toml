@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastimr"
-version = "0.1.0"
-description = "CPU-based OCR for short inline mathematical expressions"
+version = "0.2.0"
+description = "CPU-based OCR for inline math and single-line equations"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.10"

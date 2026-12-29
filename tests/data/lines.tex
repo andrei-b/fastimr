@@ -1,0 +1,17 @@
+% Rebuild from this directory with pdflatex lines.tex, then
+% pdftoppm -r 300 -gray -png lines.pdf line
+\documentclass[12pt]{article}
+\usepackage[paperwidth=120mm,paperheight=24mm,margin=3mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$\displaystyle #1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{12 + 34 = 46}
+\sample{19 - 7 = 12}
+\sample{3 < 5}
+\sample{x^{2} + 1 = 10}
+\sample{a_{1} + a_{2} = 7}
+\sample{11 + 22 + 33 + 44 = 110}
+\sample{x^{2} + 2x + 1 = (x + 1)^{2}}
+\sample{a_{1} + a_{2} + a_{3} + a_{4} = 20}
+\sample{\alpha + \beta = \gamma}
+\end{document}

@@ -1,4 +1,4 @@
-"""Read short, cropped mathematical expressions on the CPU."""
+"""Read cropped inline expressions and single-line equations on the CPU."""
 
 from dataclasses import dataclass
 from os import PathLike
@@ -7,7 +7,7 @@ from typing import Iterable
 
 from PIL import Image
 
-from . import _engine
+from . import _engine, _line
 
 __all__ = ["Reader", "Reading", "Result"]
 Crop = str | PathLike[str] | Image.Image
@@ -23,18 +23,20 @@ class Reading:
 class Result(Reading):
     """First choice, score for the crop containing math, and other candidates."""
 
-    math_score: float
+    math_score: float | None
     alternatives: tuple[Reading, ...]
 
 
-def _prepare(crop: Crop):
+def _prepare(crop: Crop, mode: str):
     if not isinstance(crop, Image.Image):
         with Image.open(crop) as image:
-            return _prepare(image)
+            return _prepare(image, mode)
     if "A" in crop.getbands() or "transparency" in crop.info:
         rgba = crop.convert("RGBA")
         crop = Image.new("RGB", rgba.size, "white")
         crop.paste(rgba, mask=rgba.getchannel("A"))
+    if mode == "line":
+        return _line.prepare(crop)
     try:
         return _engine.prepare(crop)
     except ValueError:  # Blank or too wide to normalize.
@@ -44,9 +46,27 @@ def _prepare(crop: Crop):
 class Reader:
     """Load the bundled ONNX models once and reuse them across calls."""
 
-    def __init__(self):
-        model = Path(__file__).with_name("models") / "inline-book-paired.onnx"
-        self._reader = _engine.Reader(model)
+    def __init__(self, mode: str = "inline"):
+        models = Path(__file__).with_name("models")
+        self._mode = mode
+        if mode == "inline":
+            self._reader = _engine.Reader(models / "inline-book-paired.onnx")
+        elif mode == "line":
+            self._reader = _line.LineReader(models / "line.onnx")
+        else:
+            raise ValueError("mode must be 'inline' or 'line'")
+
+    def _result(self, output) -> Result | None:
+        if self._mode == "line":
+            if output is None:
+                return None
+            latex, confidence = output
+            return Result(latex, confidence, None, ())
+        if output["math"] < _engine.MATH_THRESHOLD or not output["readings"]:
+            return None
+        choices = [Reading(r["text"], float(r["confidence"])) for r in output["readings"]]
+        best = choices[0]
+        return Result(best.latex, best.confidence, float(output["math"]), tuple(choices[1:]))
 
     def recognize(self, crop: Crop) -> Result | None:
         """Return the best reading or None if no math reading was accepted."""
@@ -61,17 +81,12 @@ class Reader:
             if not batch:
                 return
             for index, output in zip(positions, self._reader.read(batch), strict=True):
-                if output["math"] < _engine.MATH_THRESHOLD or not output["readings"]:
-                    continue
-                choices = [Reading(r["text"], float(r["confidence"])) for r in output["readings"]]
-                best = choices[0]
-                results[index] = Result(best.latex, best.confidence, float(output["math"]),
-                                        tuple(choices[1:]))
+                results[index] = self._result(output)
             batch.clear()
             positions.clear()
 
         for crop in crops:
-            pixels = _prepare(crop)
+            pixels = _prepare(crop, self._mode)
             if pixels is not None:
                 positions.append(len(results))
                 batch.append(pixels)
