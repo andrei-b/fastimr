@@ -779,3 +779,29 @@ one glyph at a time, so it cannot determine the vertical role of a script
 or whether a crop is prose. The inline reader checks both separately.
 The tests in tests/test_alphabet.py use independent TeX rendering from
 tests/data/alphabets.tex.
+
+## Short superscripts and subscripts
+
+Use the same MathJax font directory and training dependencies as the
+alphabet classifier. From the project root run
+
+~~~sh
+PYTHONPATH=src python training/train_indices.py
+~~~
+
+The trainer generates up to 30,000 synthetic samples with single letters,
+digits, primes, stars, negative digits and two-character combinations.
+It varies spacing, stroke width, skew, blur, threshold and resolution.
+No book images or book transcriptions enter this training set. The printed
+epoch scores measure accuracy on the augmented training samples only.
+
+The network fits each whole mark into a 20 by 32 pixel grid and predicts
+two character positions with a blank for padding. The exported
+`src/fastimr/models/indices.onnx` includes its ordered character set.
+At inference the inline verifier checks the position and extent of the ink,
+the base letter and the sequence candidate separately. It can leave a
+prediction untouched even when the network has high confidence. For
+example, a negative power needs a visibly separate horizontal minus.
+`tests/test_indices.py` uses independent TeX samples and checks that
+a baseline letter stays outside the preceding subscript. See
+`tests/data/indices.tex` for the rendering commands.

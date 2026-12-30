@@ -61,11 +61,20 @@ Inline mode also checks individual printed glyphs in short scripts,
 function calls and simple binary expressions. The bundled CPU classifier
 distinguishes Fraktur, calligraphic and blackboard-bold letters. It uses
 the position of each mark to separate a subscript from a superscript.
+A second small model reads the whole index, including detached dots,
+asterisks, inverse powers and two-letter scripts such as `g_{ab}`. The verifier
+checks the base letter and the position of the mark before changing a
+reading. It can also check an index on a function name, as in `g_{ab}(x)`.
 The script and expression modes remain available as independent readers.
 For clients that combine these readers, InlineVerifier.check accepts a
 Pillow crop, candidate LaTeX, confidence and optional alternative strings.
 It returns a checked LaTeX and score pair, or None when the evidence is
 insufficient. Clients should apply the math gate before calling it.
+
+When readings disagree on a short parenthesized expression such as
+`(1/r^{2}).`, the expression reader can isolate and read the interior
+once. It checks the bracket shapes, operator and trailing punctuation
+against the full crop before returning the combined result.
 
 For a short span left unread, inline and expression modes can retry the
 full crop with a model trained on scans and distorted print. It requires

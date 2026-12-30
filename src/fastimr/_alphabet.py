@@ -6,15 +6,16 @@ import string
 import numpy as np
 from PIL import Image, ImageOps
 
-from . import _engine, _spatial
+from . import _engine, _indices, _spatial
 
 STYLES = {"mathbb": string.ascii_uppercase, "mathcal": string.ascii_uppercase,
           "mathfrak": string.ascii_letters}
 LABELS = (tuple(string.ascii_letters + string.digits)
           + tuple("\\" + cmd for cmd in _engine.COMMANDS.values())
           + tuple("\\" + style + "{" + c + "}" for style, chars in STYLES.items() for c in chars))
-_CALL = re.compile(r"([a-zA-Z]{1,2})([_^]\{[a-zA-Z0-9]\})?\(([a-zA-Z0-9])\)")
+_CALL = re.compile(r"([a-zA-Z]{1,2})([_^]\{[a-zA-Z0-9]\}[a-zA-Z]?)?\(([a-zA-Z0-9])\)")
 _BINARY = re.compile(r"([a-zA-Z0-9])([+=])([a-zA-Z0-9])")
+_RELATION = re.compile(r"([a-zA-Z0-9]) ?(\\(?:in|leq|geq|times)) ([a-zA-Z0-9])")
 _PRIME = re.compile(r"([a-zA-Z])'")
 
 
@@ -62,11 +63,32 @@ def _role(box, script):
     return None
 
 
+def _curved(ink, box, opening):
+    x, y, w, h = box
+    if not .14*h <= w <= .48*h or h < .70*len(ink):
+        return False
+    mask = ink[y:y+h, x:x+w] > 65
+    if mask.all(axis=0).any():  # Straight stem of a square bracket.
+        return False
+    rows, cols = np.nonzero(mask)
+    ends = cols[(rows < .22*h) | (rows > .78*h)]
+    middle = cols[(rows > .34*h) & (rows < .66*h)]
+    if not len(ends) or not len(middle):
+        return False
+    delta = ends.mean() - middle.mean()
+    return (delta if opening else -delta) > .12*w
+
+
+def parentheses(ink, left, right):
+    return _curved(ink, left, True) and _curved(ink, right, False)
+
+
 class InlineVerifier:
     """Check individual glyphs, only in spans with an unambiguous layout."""
 
     def __init__(self):
         self.model = None
+        self.indices = _indices.IndexReader()
 
     def _classify(self, parts):
         if self.model is None:
@@ -83,7 +105,9 @@ class InlineVerifier:
         call = _CALL.fullmatch(text)
         binary = _BINARY.fullmatch(text)
         prime = _PRIME.fullmatch(text)
-        if image is None or confidence < .35 or not (pair or binary or call or prime):
+        relation = _RELATION.fullmatch(text)
+        candidate = _indices.CANDIDATE.fullmatch(text)
+        if image is None or confidence < .35 or not (pair or binary or call or relation or candidate):
             return None
         ink = _ink(image)
         if ink is None:
@@ -93,6 +117,13 @@ class InlineVerifier:
                 return binary[1] + "-" + binary[3], confidence
             return None
         parts = _engine.separate_glyphs(ink[None] / 255, 65)
+        if relation:
+            if len(parts) == 3 and .60 <= confidence < .80:
+                glyphs = self._classify(parts)
+                if all(label == char and score >= .98
+                       for (label, score), char in zip(glyphs, relation.groups(), strict=True)):
+                    return text, min(score for _, score in glyphs)
+            return None
         if binary:
             if len(parts) != 3 or confidence >= .90:
                 return None
@@ -102,9 +133,20 @@ class InlineVerifier:
                 return left + "+" + right, min(a, b)
             return None
         if call:
-            if confidence < .70 or len(parts) != len(call[1]) + bool(call[2]) + 3:
+            if confidence < .65 or len(parts) < 4:
                 return None
             before, after = parts[-3][0], parts[-1][0]
+            if call[2] and len(call[1]) == 1 and parentheses(ink, before, after):
+                prefix = _indices.CANDIDATE.fullmatch(call[1] + call[2])
+                if prefix:
+                    checked = self.indices.check(ink[:, :before[0]], parts[:-3], prefix,
+                                                 confidence, self._classify)
+                    if checked:
+                        return checked[0] + "(" + call[3] + ")", min(confidence, checked[1])
+            if call[2] and not call[2].endswith("}"):
+                return None
+            if confidence < .70 or len(parts) != len(call[1]) + bool(call[2]) + 3:
+                return None
             if any(w > .5*h or h < .70*len(ink) for _, _, w, h in (before, after)):
                 return None
             chars = call[1] + call[3]
@@ -126,7 +168,11 @@ class InlineVerifier:
             if tokens != list(chars):
                 return "".join(tokens[:-1]) + (call[2] or "") + "(" + tokens[-1] + ")", confidence
             return None
-        if len(parts) != 2:
+        if candidate:
+            checked = self.indices.check(ink, parts, candidate, confidence, self._classify)
+            if checked:
+                return checked
+        if not (pair or prime) or len(parts) != 2:
             return None
         base, mark = (p[0] for p in parts)
         role = _role(base, mark)

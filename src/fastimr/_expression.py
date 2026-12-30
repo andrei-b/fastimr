@@ -5,9 +5,9 @@ import string
 from typing import NamedTuple
 
 import numpy as np
-from PIL import ImageOps
+from PIL import Image, ImageOps
 
-from . import _alphabet, _engine, _line, _scientific as sci
+from . import _alphabet, _engine, _indices, _line, _scientific as sci
 
 BLACKBOARD = tuple(r"\mathbb{" + c + "}" for c in string.ascii_uppercase)
 LOWER = tuple("_{" + c + "}" for c in sci.CALLIGRAPHIC)
@@ -167,6 +167,41 @@ def pair_crops(image, answers):
         return None
 
 
+def _group_crop(image, candidates):
+    """Find a full pair of parentheses and independently confirm punctuation."""
+    if image is None or len(candidates) < 3:
+        return None
+    texts = [t for t, _, _ in candidates if t.rstrip(".,").endswith(")")]
+    if (sum(t.startswith("(") for t in texts) < 2
+            or sum(bool(re.search(r"[<>/+=-]", t)) for t in texts) < 3):
+        return None
+    ink = _alphabet._ink(image)
+    if ink is None:
+        return None
+    parts = _engine.separate_glyphs(ink[None] / 255, 65)
+    if len(parts) < 4:
+        return None
+    left = parts[0][0]
+    right = parts[-2 if parts[-1][0][3] < .45*len(ink) else -1][0]
+    if left[0] > 1 or not _alphabet.parentheses(ink, left, right):
+        return None
+    x, y, w, h = right
+    rows, cols = np.nonzero(ink[:, x+w:] > 65)
+    suffix = ""
+    if len(cols):
+        if (rows.min() < y+.50*h or rows.max()-rows.min() > .45*h
+                or cols.max() > .50*h or cols.max()-cols.min() > .32*h):
+            return None
+        tall = np.ptp(rows)+1 > max(.25*h, 1.2*(np.ptp(cols)+1))
+        suffix = "," if tall else "."
+    if sum(t.endswith(")"+suffix) for t in texts) < 3:
+        return None
+    start = left[0] + left[2]
+    if x-start < .8*h:
+        return None
+    return Image.fromarray(255-ink[:, start:x]), suffix
+
+
 class ExpressionReader:
     def __init__(self, path, script=None):
         self.model = _line.LineReader(path, symbols=SYMBOLS)
@@ -186,6 +221,25 @@ class ExpressionReader:
         views = [sci.prepare(image, h) for h in (21, 23, 25, 27, 29)]
         retry = consensus(self.model.read([v for v in views if v is not None], decoder=decode))
         return retry if retry and marks.count(retry[0]) >= 2 else None
+
+    def _retry_group(self, image, candidates):
+        crop = _group_crop(image, candidates)
+        if not crop:
+            return None
+        inner, suffix = crop
+        # Decode the interior once, without recursion or the scan fallback.
+        # Require the same operator in the full-span readings.
+        group = prepare_expression(inner)
+        if not group:
+            return None
+        answer = consensus(self.model.read(group[1], decoder=decode))
+        if not answer or answer[1] < .80:
+            return None
+        text, confidence = answer
+        simple = re.fullmatch(r"[a-zA-Z0-9]([<>/+=-])[a-zA-Z0-9](?:[_^]\{[a-zA-Z0-9]\})?", text)
+        if not simple or sum(simple[1] in t for t, _, _ in candidates) < 3:
+            return None
+        return "(" + text + ")" + suffix, confidence
 
     def _wide_algebra(self, group, candidates):
         # The algebra vocabulary lacks arrows and indexed operators. Require
@@ -226,7 +280,7 @@ class ExpressionReader:
         for image, group in groups:
             candidates = [next(answers) for _ in group]
             answer = (consensus(candidates) or self._wide_algebra(group, candidates)
-                      or self._retry_mark(image, candidates))
+                      or self._retry_mark(image, candidates) or self._retry_group(image, candidates))
             if (not answer or _PAIR.fullmatch(answer[0])) and (pair := pair_crops(image, candidates)):
                 pixels, suffix = pair
                 if self.script is None:
@@ -311,7 +365,16 @@ class InlineReader:
                     # Never replace a long span with a low-confidence fragment.
                     if (text.count("(") != text.count(")") or text.count("[") != text.count("]")
                             or (top["confidence"] < .80 and not _engine.PAIR_TEXT.fullmatch(text))):
-                        result["readings"] = []
+                        # Give a split index one chance to explain the entire
+                        # span before discarding a low-confidence fragment.
+                        checked = None
+                        if result["math"] >= .98 and _indices.CANDIDATE.fullmatch(text):
+                            checked = self.verifier.check(item.expression[0], text, top["confidence"])
+                        if checked:
+                            result["readings"] = [{"text": checked[0], "confidence": checked[1]},
+                                                  *(r for r in result["readings"] if r["text"] != checked[0])]
+                        else:
+                            result["readings"] = []
                 continue
             latex, confidence = expression
             others = [r for r in result["readings"] if r["text"] != latex]

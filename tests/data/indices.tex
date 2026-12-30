@@ -1,0 +1,25 @@
+% pdflatex indices.tex && pdftoppm -r 192 -gray -png indices.pdf indices
+\documentclass[10pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[paperwidth=34mm,paperheight=15mm,margin=2mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$#1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{g_{ab}}
+\sample{g^{ad}}
+\sample{A^{-1}}
+\sample{T^{cd}.}
+\sample{(1/r^{2}).}
+\sample{(r>R),}
+\sample{[r>R],}
+\sample{(x-y)}
+\sample{Q^{n}}
+\sample{g_{ab}(x)}
+\sample{g\in G}
+\sample{A^{1}}
+\sample{g_{a}b}
+\sample{X^{\ast}}
+\sample{X^{\star}}
+\sample{X^{x}}
+\sample{X^{\times}}
+\end{document}
