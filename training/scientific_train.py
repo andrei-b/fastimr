@@ -49,14 +49,23 @@ def update(model, optimizer, data, rng):
     return float(np.mean(losses))
 
 
-def train(root, shards, wait):
+def train(root, shards, wait, *, expressions=False):
     torch.manual_seed(505)
     torch.set_num_threads(2)
     rng = random.Random(505)
     model = LineModel()
-    model.transfer(fragments=True)
+    symbols = sci.SYMBOLS
+    name = "scientific.onnx"
+    if expressions:
+        from fastimr import _expression
+        symbols = _expression.SYMBOLS
+        name = "expression.onnx"
+        model.head = nn.Linear(model.head.in_features, len(sci.SYMBOLS))
+        model.transfer(fragments=True, source="scientific.onnx")
+    else:
+        model.transfer(fragments=True)
     old = model.head
-    model.head = nn.Linear(old.in_features, len(sci.SYMBOLS))
+    model.head = nn.Linear(old.in_features, len(symbols))
     with torch.no_grad():
         model.head.weight[:old.out_features].copy_(old.weight)
         model.head.bias[:old.out_features].copy_(old.bias)
@@ -65,15 +74,16 @@ def train(root, shards, wait):
     dev = cache(model, root / "dev")
     best = -1
     started = time.monotonic()
+    decay = (6, 11) if expressions else (18, 38)
     for i in range(shards):
         folder = root / f"train-{i:03}"
         until = time.monotonic() + wait
         while not (folder / "targets.json").exists() and time.monotonic() < until:
             time.sleep(2)
         data = cache(model, folder)
-        if i in (18, 38):
+        if i in decay:
             optimizer.param_groups[0]["lr"] *= .45
-        for epoch in range(3 if i < 4 else 1):
+        for epoch in range(3 if i < 4 else 2 if expressions else 1):
             loss = update(model, optimizer, data, rng)
             exact, total = score(model, dev)
             print(i, epoch, round(loss, 4), exact, total, int(time.monotonic()-started), flush=True)
@@ -81,13 +91,14 @@ def train(root, shards, wait):
                 best = exact
                 torch.save(model.state_dict(), root / "saving.pt")
                 (root / "saving.pt").replace(root / "best.pt")
-    export(root / "best.pt", root / "scientific.onnx", sci.SYMBOLS, sci.WIDTH)
+    export(root / "best.pt", root / name, symbols, sci.WIDTH)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path)
-    parser.add_argument("--shards", type=int, default=50)
+    parser.add_argument("--expressions", action="store_true", help="Adapt scientific weights for expressions in text")
+    parser.add_argument("--shards", type=int)
     parser.add_argument("--wait", type=float, default=0, help="seconds to wait for each render shard")
     args = parser.parse_args()
-    train(args.data, args.shards, args.wait)
+    train(args.data, args.shards or (14 if args.expressions else 50), args.wait, expressions=args.expressions)

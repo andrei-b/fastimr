@@ -1,9 +1,8 @@
 # FastIMR
 
 FastIMR turns a cropped image of printed mathematics into LaTeX on the CPU.
-Version 0.5 adds a scientific line reader for set notation, Greek letters,
-labelled arrows and selected scripts. The original inline reader remains
-the default. All ONNX weights run offline after installation.
+Version 0.5.1 adds a reader for inline expressions such as arrow relations,
+products and indexed operators. All ONNX weights run offline after installation.
 
 ## Install from source
 
@@ -30,6 +29,7 @@ if result is not None:
 From the terminal you can choose a reader for each batch.
 
 ```sh
+fastimr --mode inline tests/data/inline-expressions-1.png
 fastimr --mode display tests/data/structured-07.png tests/data/display-4.png
 fastimr --mode scientific tests/data/scientific-7.png
 fastimr --mode multiline tests/data/structured-11.png
@@ -40,13 +40,20 @@ fastimr --mode line tests/data/line-7.png tests/data/line-8.png
 
 | Mode | Use it for | Output |
 | --- | --- | --- |
-| `inline` (default) | Short expressions, especially a base with a subscript or superscript | Ranked LaTeX readings and a score for whether the crop contains math |
+| `inline` (default) | Short scripts and longer expressions in text | Ranked readings and a math score |
+| `script` | Original 0.5.0 reader for a base with a subscript or superscript | Ranked readings and a math score |
+| `expression` | A known formula with a relation, product or indexed operator | One LaTeX reading and a confidence score |
 | `line` | One printed equation or expression containing an operator | A single LaTeX reading and a confidence score |
 | `scientific` | One line with scientific or set notation, including selected multi-character scripts | A single LaTeX reading and a confidence score |
 | `display` | Fractions, roots, sums, integrals and bracketed matrices | One expression, including `pmatrix` or `bmatrix` for a grid |
 | `multiline` | Two to eight equations in one crop, with one equals sign per row | An `aligned` environment with one row per equation |
 
-`Reader()` and `fastimr image.png` continue to use the original inline model.
+`Reader()` and `fastimr image.png` check whether the crop contains math.
+For longer crops the expression reader can replace a script prediction
+when at least two image sizes agree and the symbols pass syntax and score
+checks. For a known expression, `Reader("expression")` bypasses the math
+check and accepts wider inputs. Keep surrounding prose out of these crops.
+
 Reuse a reader for multiple images. All modes
 accept file paths or Pillow images, including dark ink on a transparent background.
 
@@ -62,12 +69,12 @@ for result in reader.recognize_many(["first.png", "second.png"]):
 ```
 
 The CLI prints a JSON array with one result per input, in order. Each result
-includes `latex`, `confidence`, `math_score` and `alternatives`. Outside inline mode,
+includes `latex`, `confidence`, `math_score` and `alternatives`. Outside `inline` and `script` modes,
 FastIMR assumes the input is already a formula, so `math_score` is `null` and `alternatives` is
 empty. Confidence is a model score and can be high for an incorrect reading.
 
 All modes return `None` in Python or `null` in JSON for blank, excessively wide
-or rejected crops. Unreadable files raise an error. Inline mode requires a math
+or rejected crops. Unreadable files raise an error. Inline and script modes require a math
 score of at least 0.90. Line mode requires a confidence of at least 0.80, an
 interior operator, balanced parentheses and a complete final operand.
 
@@ -117,6 +124,12 @@ realFormula examples the combined FastIMR readers matched only two
 references after whitespace removal. Use a second reader and verify results
 on real scans. See [training and evaluation](training/README.md#scientific-reader-05)
 for details and the offline workflow for reviewed corrections.
+
+On 2,000 synthetic multi-symbol crops from two expression generators,
+the default inline reader matched 1,444 references, returned 85 wrong
+readings and rejected 471. These samples focus on longer expressions.
+Calligraphic letters and small indices remain difficult in scanned text.
+See the [inline evaluation](training/README.md#inline-expressions-051).
 
 ## Models, benchmarks and tests
 

@@ -7,7 +7,7 @@ from typing import Iterable
 
 from PIL import Image
 
-from . import _display, _engine, _line, _multiline, _scientific
+from . import _display, _engine, _expression, _line, _multiline, _scientific
 
 __all__ = ["Reader", "Reading", "Result"]
 Crop = str | PathLike[str] | Image.Image
@@ -35,6 +35,10 @@ def _prepare(crop: Crop, mode: str):
         rgba = crop.convert("RGBA")
         crop = Image.new("RGB", rgba.size, "white")
         crop.paste(rgba, mask=rgba.getchannel("A"))
+    if mode == "inline":
+        return _expression.prepare_inline(crop)
+    if mode == "expression":
+        return _expression.views(crop) or None
     if mode == "scientific":
         return _scientific.prepare(crop)
     if mode == "multiline":
@@ -56,6 +60,10 @@ class Reader:
         models = Path(__file__).with_name("models")
         self._mode = mode
         if mode == "inline":
+            self._reader = _expression.InlineReader(models)
+        elif mode == "expression":
+            self._reader = _expression.ExpressionReader(models / "expression.onnx")
+        elif mode == "script":
             self._reader = _engine.Reader(models / "inline-book-paired.onnx")
         elif mode == "line":
             self._reader = _line.LineReader(models / "line.onnx")
@@ -66,10 +74,10 @@ class Reader:
         elif mode == "multiline":
             self._reader = _multiline.MultilineReader(models)
         else:
-            raise ValueError("mode must be 'inline', 'line', 'display', 'scientific' or 'multiline'")
+            raise ValueError("mode must be 'inline', 'script', 'expression', 'line', 'display', 'scientific' or 'multiline'")
 
     def _result(self, output) -> Result | None:
-        if self._mode in ("line", "display", "scientific", "multiline"):
+        if self._mode in ("line", "display", "scientific", "multiline", "expression"):
             if output is None:
                 return None
             latex, confidence = output

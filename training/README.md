@@ -255,3 +255,45 @@ It mixes accepted examples with synthetic replay for three epochs and exports
 a private candidate to `build/adapted/scientific.onnx`. Evaluate the candidate
 in a separate checkout on unseen pages before installing it. The importer
 does not run LaTeX, contact a teacher or modify an installed reader.
+
+## Inline expressions (0.5.1)
+
+Use the training environment above with AMS fonts, Latin Modern,
+`ttf2tfm` and the RSFS font distributed with LyX. Adjust the font path
+for your installation. Run these commands in a dedicated checkout.
+The copy step replaces the model used by the local package.
+
+```sh
+export PYTHONPATH="$PWD/src"
+python training/expression_data.py build/expr
+python training/scientific_train.py build/expr --expressions
+python training/expression_data.py build/expr --script-font /usr/share/fonts/truetype/lyx/rsfs10.ttf --shards 6
+python training/extend_expressions.py build/expr
+cp build/expr/extended.onnx src/fastimr/models/expression.onnx
+python training/evaluate_expressions.py build/expr
+```
+
+The first stage expands the scientific model to 275 classes and tunes
+the recurrent layer and output head on 28,000 printed expressions.
+Most crops are reduced to 12–24 pixels in height. Rendering includes
+blur, thresholding and print damage. The second stage mixes 12,000 new
+crops with 12,000 from the first stage. It includes a second calligraphic
+typeface, more Greek pairs and indexed operators. Each stage has 500
+development examples and 1,000 test examples. All 43,000 LaTeX labels
+are distinct across these splits. The final model averages 90% of the
+adapted weights with 10% of the first checkpoint.
+
+| Synthetic set | Reader | Exact | Wrong | Rejected |
+| --- | --- | ---: | ---: | ---: |
+| General expressions | script (0.5.0 inline) | 14 | 925 | 61 |
+| General expressions | inline | 786 | 32 | 182 |
+| General expressions | expression | 826 | 20 | 154 |
+| Alternate expressions | script (0.5.0 inline) | 0 | 958 | 42 |
+| Alternate expressions | inline | 658 | 53 | 289 |
+| Alternate expressions | expression | 665 | 18 | 317 |
+
+These are top-choice matches after splitting on whitespace. The script
+reader is included to measure the effect of sending it whole expressions.
+Neither set measures isolated scripts, prose detection or accuracy on books.
+The alternate set changes both notation and font. The scores exclude any
+YAGF retries or book context.

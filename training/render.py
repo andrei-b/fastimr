@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import random
 import subprocess
+import shutil
 from tempfile import TemporaryDirectory
 
 from PIL import Image
@@ -65,7 +66,7 @@ def render(out, samples, seed):
 
 
 def typeset(out, labels, rng, *, rows=32, dpi=144, amsmath=False, packages=(),
-            styles=("", "", "", "", r"\boldmath ", r"\small ", r"\large "), math_styles=("",)):
+            styles=("", "", "", "", r"\boldmath ", r"\small ", r"\large "), math_styles=("",), script_font=None):
     out.mkdir(parents=True, exist_ok=True)
     if 1024 % rows or dpi % 72:
         raise ValueError("Use row counts dividing 1024 and resolutions in multiples of 72 dpi")
@@ -83,6 +84,16 @@ def typeset(out, labels, rng, *, rows=32, dpi=144, amsmath=False, packages=(),
             lines.append(r"\usepackage{amsmath}")
         for package in packages:
             lines.append(r"\usepackage{" + package + "}")
+        if script_font is not None:
+            # Map the alternate uppercase alphabet onto the same \mathcal labels.
+            shutil.copyfile(script_font, path / "script.ttf")
+            subprocess.run(["ttf2tfm", "script.ttf", "-q", "-p", "8r.enc", "script.tfm"],
+                           cwd=tmp, check=True, capture_output=True)
+            lines.extend([r"\pdfmapline{+script <8r.enc <script.ttf}",
+                          r"\DeclareFontFamily{U}{extra}{}",
+                          r"\DeclareFontShape{U}{extra}{m}{n}{<->script}{}",
+                          r"\DeclareMathAlphabet{\altcal}{U}{extra}{m}{n}",
+                          r"\renewcommand{\mathcal}{\altcal}"])
         lines.extend([r"\begin{document}", r"\offinterlineskip"])
         for i, expr in enumerate(labels.values()):
             if i and i % rows == 0:

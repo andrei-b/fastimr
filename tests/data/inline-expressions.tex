@@ -1,0 +1,16 @@
+% pdflatex inline-expressions.tex && pdftoppm -r 144 -gray -png inline-expressions.pdf inline-expressions
+\documentclass[10pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[paperwidth=78mm,paperheight=15mm,margin=2mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$#1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{A \longrightarrow B}
+\sample{\lambda\tau = \lambda.}
+\sample{i+j>0.}
+\sample{F=\mathbb{L}Y}
+\sample{\mathcal{L}(2)/\mathcal{L}(1)\times\mathcal{L}(1)}
+\sample{X \wedge_{\mathcal{L}} Y}
+\sample{S\longrightarrow M}
+\sample{\gamma\tau = \gamma.}
+\end{document}
