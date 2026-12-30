@@ -14,13 +14,13 @@ HEIGHT = 32
 WIDTH = 384
 
 
-def prepare(image, height=26):
+def prepare(image, height=26, *, max_width=WIDTH):
     gray = ImageOps.autocontrast(image.convert("L"))
     bounds = gray.point(lambda v: 255 if v < 190 else 0).getbbox()
     if not bounds or gray.getextrema()[0] == gray.getextrema()[1]:
         return None
     ink = gray.crop(bounds)
-    scale = min(height / ink.height, (WIDTH - 8) / ink.width)
+    scale = min(height / ink.height, (max_width - 8) / ink.width)
     h, w = round(ink.height * scale), round(ink.width * scale)
     if h < 12 or w < 1:
         return None
@@ -36,8 +36,8 @@ def latex(ids):
                    for c in (SYMBOLS[i] for i in ids)).strip()
 
 
-def decode(logits, *, fragment=False):
-    """Collapse CTC runs and discard incomplete or low-confidence lines."""
+def collapse(logits):
+    """Return one symbol and peak probability per nonblank CTC run."""
     scores = probabilities(logits)
     path = scores.argmax(axis=1)
     ids, peaks = [], []
@@ -49,6 +49,12 @@ def decode(logits, *, fragment=False):
         else:
             ids.append(value)
             peaks.append(scores[t, value])
+    return ids, peaks
+
+
+def decode(logits, *, fragment=False):
+    """Collapse CTC runs and discard incomplete or low-confidence lines."""
+    ids, peaks = collapse(logits)
     if not ids:
         return None
     confidence = float(np.exp(np.log(peaks).mean()))
@@ -81,17 +87,17 @@ def decode(logits, *, fragment=False):
 
 
 class LineReader:
-    def __init__(self, path):
+    def __init__(self, path, *, symbols=SYMBOLS):
         import onnxruntime as ort
 
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
         options.inter_op_num_threads = 1
         self.session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
-        if self.session.get_modelmeta().custom_metadata_map.get("symbols") != " ".join(SYMBOLS):
+        if self.session.get_modelmeta().custom_metadata_map.get("symbols") != " ".join(symbols):
             raise ValueError("Incompatible FastIMR line vocabulary")
 
-    def read(self, images, *, fragment=False):
+    def read(self, images, *, fragment=False, decoder=decode):
         # A bidirectional LSTM sees right padding. Keep padding independent
         # of neighboring images by batching only identical width buckets.
         groups = {}
@@ -102,5 +108,5 @@ class LineReader:
             batch = np.stack([images[i] for i in indices])
             logits, = self.session.run(["logits"], {"image": batch})
             for i, row in zip(indices, logits, strict=True):
-                results[i] = decode(row, fragment=fragment)
+                results[i] = decoder(row, fragment=fragment)
         return results

@@ -64,7 +64,7 @@ def render(out, samples, seed):
     typeset(out, labels, r)
 
 
-def typeset(out, labels, rng, *, rows=32, dpi=144, amsmath=False,
+def typeset(out, labels, rng, *, rows=32, dpi=144, amsmath=False, packages=(),
             styles=("", "", "", "", r"\boldmath ", r"\small ", r"\large "), math_styles=("",)):
     out.mkdir(parents=True, exist_ok=True)
     if 1024 % rows or dpi % 72:
@@ -81,6 +81,8 @@ def typeset(out, labels, rng, *, rows=32, dpi=144, amsmath=False,
 \setlength{\topskip}{0pt}"""]
         if amsmath:
             lines.append(r"\usepackage{amsmath}")
+        for package in packages:
+            lines.append(r"\usepackage{" + package + "}")
         lines.extend([r"\begin{document}", r"\offinterlineskip"])
         for i, expr in enumerate(labels.values()):
             if i and i % rows == 0:

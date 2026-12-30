@@ -40,9 +40,9 @@ class LineModel(nn.Module):
         return self.decode(self.encode(image))
 
     @torch.no_grad()
-    def transfer(self, fragments=False):
+    def transfer(self, fragments=False, source=None):
         path = Path(_engine.__file__).parent / "models"
-        path /= "line.onnx" if fragments else "inline-book-paired.onnx"
+        path /= source or ("line.onnx" if fragments else "inline-book-paired.onnx")
         graph = onnx.load(path).graph
         tensors = {x.name: torch.from_numpy(numpy_helper.to_array(x).copy()) for x in graph.initializer}
         convs = [n for n in graph.node if n.op_type == "Conv"]

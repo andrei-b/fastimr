@@ -1,9 +1,9 @@
 # FastIMR
 
 FastIMR turns a cropped image of printed mathematics into LaTeX on the CPU.
-Version 0.4 adds nested fractions and roots, bracketed matrices and a
-multiline reader for systems of equations. The package includes all ONNX
-weights and works offline after installation.
+Version 0.5 adds a scientific line reader for set notation, Greek letters,
+labelled arrows and selected scripts. The original inline reader remains
+the default. All ONNX weights run offline after installation.
 
 ## Install from source
 
@@ -31,6 +31,7 @@ From the terminal you can choose a reader for each batch.
 
 ```sh
 fastimr --mode display tests/data/structured-07.png tests/data/display-4.png
+fastimr --mode scientific tests/data/scientific-7.png
 fastimr --mode multiline tests/data/structured-11.png
 fastimr --mode line tests/data/line-7.png tests/data/line-8.png
 ```
@@ -41,6 +42,7 @@ fastimr --mode line tests/data/line-7.png tests/data/line-8.png
 | --- | --- | --- |
 | `inline` (default) | Short expressions, especially a base with a subscript or superscript | Ranked LaTeX readings and a score for whether the crop contains math |
 | `line` | One printed equation or expression containing an operator | A single LaTeX reading and a confidence score |
+| `scientific` | One line with scientific or set notation, including selected multi-character scripts | A single LaTeX reading and a confidence score |
 | `display` | Fractions, roots, sums, integrals and bracketed matrices | One expression, including `pmatrix` or `bmatrix` for a grid |
 | `multiline` | Two to eight equations in one crop, with one equals sign per row | An `aligned` environment with one row per equation |
 
@@ -107,6 +109,14 @@ Page segmentation, nested scripts, indexed roots, empty matrix cells and
 equations split across continuation lines are unsupported. An unsupported
 formula may still produce plausible-looking LaTeX. Review the output against
 the source, especially for similar characters such as `1`, `i` and `l`.
+
+For scientific notation use `Reader(mode="scientific")`. This model has a
+fixed vocabulary. It cannot generate arbitrary LaTeX. On 1,000 unseen
+synthetic lines from its training grammar it read 964 exactly. On 121
+realFormula examples the combined FastIMR readers matched only two
+references after whitespace removal. Use a second reader and verify results
+on real scans. See [training and evaluation](training/README.md#scientific-reader-05)
+for details and the offline workflow for reviewed corrections.
 
 ## Models, benchmarks and tests
 

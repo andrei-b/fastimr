@@ -7,7 +7,7 @@ from typing import Iterable
 
 from PIL import Image
 
-from . import _display, _engine, _line, _multiline
+from . import _display, _engine, _line, _multiline, _scientific
 
 __all__ = ["Reader", "Reading", "Result"]
 Crop = str | PathLike[str] | Image.Image
@@ -35,6 +35,8 @@ def _prepare(crop: Crop, mode: str):
         rgba = crop.convert("RGBA")
         crop = Image.new("RGB", rgba.size, "white")
         crop.paste(rgba, mask=rgba.getchannel("A"))
+    if mode == "scientific":
+        return _scientific.prepare(crop)
     if mode == "multiline":
         return _multiline.prepare(crop)
     if mode == "display":
@@ -59,13 +61,15 @@ class Reader:
             self._reader = _line.LineReader(models / "line.onnx")
         elif mode == "display":
             self._reader = _display.DisplayReader(models / "fragments.onnx")
+        elif mode == "scientific":
+            self._reader = _scientific.ScientificReader(models / "scientific.onnx")
         elif mode == "multiline":
             self._reader = _multiline.MultilineReader(models)
         else:
-            raise ValueError("mode must be 'inline', 'line', 'display' or 'multiline'")
+            raise ValueError("mode must be 'inline', 'line', 'display', 'scientific' or 'multiline'")
 
     def _result(self, output) -> Result | None:
-        if self._mode in ("line", "display", "multiline"):
+        if self._mode in ("line", "display", "scientific", "multiline"):
             if output is None:
                 return None
             latex, confidence = output

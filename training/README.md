@@ -180,3 +180,78 @@ matrices with two to four rows and one to four columns, and blocks with
 two or three equalities. These are clean synthetic TeX examples. The score
 does not estimate accuracy on scans, arbitrary fonts or handwritten notes.
 The separate 300 dpi regression fixtures come from `tests/data/structured.tex`.
+
+## Scientific reader 0.5
+
+The scientific model starts from the line reader and expands the CTC head
+from 117 to 216 classes. The convolutional layers stay frozen. The generator
+renders 100,000 distinct training expressions in 50 shards, 500 development
+examples and 1,000 test examples. Templates and fonts recur across splits.
+Rendering varies print size, weight, resolution (144, 216 and 288 dpi),
+Computer Modern and Latin Modern. Some crops receive synthetic damage such
+as skew, fading, blur, broken strokes or noise.
+
+Use the environment above with AMS and Latin Modern TeX packages installed.
+Run from the root of a disposable checkout. The copy step replaces the model
+in that checkout with the export selected by development accuracy.
+
+```sh
+export PYTHONPATH="$PWD/src"
+python training/scientific_data.py build/sci --samples 100000
+python training/scientific_train.py build/sci
+cp build/sci/scientific.onnx src/fastimr/models/
+python training/evaluate_scientific.py build/sci
+```
+
+For external evaluation add either or both optional arguments.
+
+```sh
+python training/evaluate_scientific.py build/sci \
+  --scans ../YAGF/tests/data/math/regressions/manifest.json \
+  --real-formula build/realFormula.zip
+```
+
+The archive is [realFormula v1](https://zenodo.org/records/11296815) by
+Schmitt-Koopmann, Huang, Hutter, Stadelmann and Darvishy (2024, CC BY 4.0).
+Keep the archive and book regressions separate from training. Neither is
+distributed with FastIMR.
+
+| Data and reader | Exact | Other reading | Rejected |
+| --- | ---: | ---: | ---: |
+| Generated test lines, line | 2 | 362 | 636 |
+| Generated test lines, scientific | 964 | 4 | 32 |
+| YAGF book regressions, 0.4 | 1 | 5 | 27 |
+| YAGF book regressions, 0.5 | 2 | 4 | 27 |
+| realFormula, 0.5 | 2 | 16 | 103 |
+
+For the external sets the first answer from multiline, display, scientific
+and line wins. The 0.4 comparison omits scientific. These counts exclude
+YAGF's Rapid LaTeX fallback. Matching ignores whitespace only. Equivalent
+LaTeX can differ in spelling. Complex layouts, low resolution and unseen
+notation remain major limitations.
+
+### Adapt to reviewed formula crops
+
+Enable **Save corrected formula crops locally** in YAGF and edit a single
+formula. Alternatively, review a teacher prediction against its image and
+save one JSON file per crop in a private folder. Use the same format as
+YAGF, with `format` set to `fastimr-correction/1`, `png_base64` holding the
+PNG as base64, `text` holding the corrected LaTeX and `engine` naming the
+reader. Set `verified` to true only after review. The importer skips
+unverified labels, unsupported tokens, unusable crops and exact grayscale
+matches in the optional reserved manifest. Keep whole test pages out of
+training to avoid near duplicates.
+
+```sh
+export PYTHONPATH="$PWD/src"
+python training/corrections.py "$HOME/.local/share/yagf2/formula-training" \
+  build/accepted --reserve ../YAGF/tests/data/math/regressions/manifest.json
+python training/adapt.py build/accepted build/sci build/adapted
+```
+
+The adaptation step needs the generated development set and first training
+shard. For adaptation alone, rendering with `--samples 2000` is sufficient.
+It mixes accepted examples with synthetic replay for three epochs and exports
+a private candidate to `build/adapted/scientific.onnx`. Evaluate the candidate
+in a separate checkout on unseen pages before installing it. The importer
+does not run LaTeX, contact a teacher or modify an installed reader.

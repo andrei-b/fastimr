@@ -1,0 +1,16 @@
+% pdflatex scientific.tex && pdftoppm -r 300 -gray -png scientific.pdf scientific
+\documentclass[12pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[paperwidth=115mm,paperheight=23mm,margin=3mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$\displaystyle #1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{A \wedge B \cong C}
+\sample{\alpha \ltimes X \longrightarrow Y}
+\sample{\mathcal{F}(A,B) \cong \mathcal{G}(X,Y)}
+\sample{U' \stackrel{\pi}{\longrightarrow} V''}
+\sample{A_{V,V'} \otimes B_{i,j} \rightarrow C_{n+1}}
+\sample{A \subseteq B \cup C}
+\sample{(\alpha \ltimes E) \wedge X \cong \alpha \ltimes (E \wedge X)}
+\sample{X \stackrel{f}{\longrightarrow} Y \stackrel{g}{\longrightarrow} Z}
+\end{document}
