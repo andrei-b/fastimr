@@ -1,5 +1,6 @@
 """Normalization and CTC vocabulary for single-line display equations."""
 
+from dataclasses import dataclass
 import string
 
 import numpy as np
@@ -66,9 +67,21 @@ def has_long_bar(pixels):
     return bool(len(edges) and (edges[1::2] - edges[::2]).max() > 1.15 * height)
 
 
+@dataclass
+class Crop:
+    """Keep the original masked ink for independent resampling."""
+    ink: Image.Image
+    pixels: np.ndarray
+
+    @classmethod
+    def make(cls, ink, height=26):
+        pixels = prepare(ink, height)
+        return cls(ink, pixels) if pixels is not None else None
+
+
 def prepare_equation(image):
     ink = equation_ink(ImageOps.autocontrast(image.convert("L")))
-    return prepare(ink, 28 if 26 * ink.width > (SHORT_WIDTH - 8) * ink.height else 26)
+    return Crop.make(ink, 28 if 26 * ink.width > (SHORT_WIDTH - 8) * ink.height else 26)
 
 
 def latex(ids):
@@ -94,7 +107,10 @@ def collapse(logits):
 
 def decode(logits, *, fragment=False):
     """Collapse CTC runs and discard incomplete or low-confidence lines."""
-    ids, peaks = collapse(logits)
+    return validate(*collapse(logits), fragment=fragment)
+
+
+def validate(ids, peaks, *, fragment):
     if not ids:
         return None
     confidence = float(np.exp(np.log(peaks).mean()))
@@ -163,8 +179,10 @@ class EquationReader:
         self.short = LineReader(models / "line.onnx")
         self.wide_path = models / "wide.onnx"
         self.wide = None
+        self.selector = None
 
-    def read(self, images):
+    def read(self, crops):
+        images = [crop.pixels for crop in crops]
         results = [None] * len(images)
         for wide in (False, True):
             indices = [i for i, im in enumerate(images) if (im.shape[-1] > SHORT_WIDTH) == wide]
@@ -172,10 +190,16 @@ class EquationReader:
                 indices = [i for i in indices if not has_long_bar(images[i])]
             if not indices:
                 continue
-            if wide and self.wide is None:
-                self.wide = LineReader(self.wide_path)
-            reader = self.wide if wide else self.short
-            answers = reader.read([images[i] for i in indices])
+            if wide:
+                from . import _selector
+
+                if self.wide is None:
+                    self.wide = LineReader(self.wide_path)
+                    self.selector = _selector.Selector(self.wide_path.with_name("wide-selector.json"))
+                groups = _selector.candidates(self.wide, [crops[i] for i in indices])
+                answers = [self.selector.choose(group) for group in groups]
+            else:
+                answers = self.short.read([images[i] for i in indices])
             for i, answer in zip(indices, answers, strict=True):
                 results[i] = answer
         return results

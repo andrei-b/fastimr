@@ -35,7 +35,7 @@ def character(code):
     return SIGNS.get(code, "")
 
 
-def pages(archive, article):
+def pages(archive, article, decode=character):
     raw = archive.read(f"GTDB-1/{article}.csv").decode("ascii", errors="replace")
     result = {}
     line = None
@@ -52,7 +52,7 @@ def pages(archive, article):
             line = None
         elif row[0] == "Chardata" and line is not None:
             number, l, t, r, b, math, link, parent = map(int, row[1:9])
-            line.append((number, (l, t, r, b), character(row[9]) if math else "", link, parent))
+            line.append((number, (l, t, r, b), decode(row[9]) if math else "", link, parent))
     return result
 
 

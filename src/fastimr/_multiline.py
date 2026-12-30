@@ -69,7 +69,7 @@ class MultilineReader:
 
     def read(self, blocks):
         rows = [row for block in blocks for row in block]
-        lines = iter(self.line.read([row for row in rows if isinstance(row, np.ndarray)]))
+        lines = iter(self.line.read([row for row in rows if isinstance(row, _line.Crop)]))
         displays = iter(self.display.read([row for row in rows if isinstance(row, _display.Layout)]))
         results = []
         for block in blocks:

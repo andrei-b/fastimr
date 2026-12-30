@@ -4,12 +4,12 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image, ImageOps
 
-from . import _line
+from . import _line, _selector
 
 
 @dataclass
 class Layout:
-    tokens: list[str | np.ndarray]
+    tokens: list[str | _line.Crop]
     is_matrix: bool
 
 
@@ -84,8 +84,10 @@ def symbol(m):
             mid = max(mid, width)
     if .75 < m.w / m.h < 1.2 and min(top, bottom) > .78 and mid < .32:
         # Follow the upper diagonal to exclude Z and open curves.
-        if all(.14 < ((a+b)/2-m.left)/m.w < .46 for a, b, y in m.runs
-               if .27 < (y-m.top)/m.h < .38):
+        # A heavy serif at the right edge can extend into the same rows.
+        diagonal = [((a+b)/2-m.left)/m.w for a, b, y in m.runs
+                    if .27 < (y-m.top)/m.h < .38 and a < m.left + .8*m.w]
+        if diagonal and all(.14 < x < .53 for x in diagonal):
             return "sum"
     if .27 < m.w / m.h < .49 and mid < .32:
         # An integral has a rising stem and curls on opposite ends.
@@ -119,6 +121,11 @@ def structures(marks):
             upper = [c for c in near if c.bottom <= m.top]
             args = [lower, upper]
         elif kind == "int":
+            # Low-resolution antialiasing can detach the lower curl by one
+            # column. Keep this tiny mark out of the preceding text.
+            tips = [c for c in free if 0 <= m.left-c.right <= 1
+                    and max(c.w, c.h) <= .1*m.h and abs(c.bottom-m.bottom) <= 1]
+            free.difference_update(tips)
             near = [c for c in free if m.left + .46*m.w < c.left < m.right + .41*m.w]
             lower = [c for c in near if c.top > m.top + .67*m.h]
             upper = [c for c in near if c.bottom < m.top + .33*m.h]
@@ -163,7 +170,7 @@ def fragment(gray, marks):
         for a, b, y in m.runs:
             selected[y-top, a-left:b-left] = True
     ink[(ink < 190) & ~selected] = 255
-    return _line.prepare(Image.fromarray(ink))
+    return _line.Crop.make(Image.fromarray(ink))
 
 
 def connector(marks):
@@ -340,8 +347,19 @@ def assemble(layout, readings):
 class DisplayReader:
     def __init__(self, path):
         self.model = _line.LineReader(path)
+        self.adapted_path = path.with_name("adapted.onnx")
+        self.adapted = None
+        self.selector = _selector.Selector(path.with_name("display-selector.json"))
         self.cells_path = path.with_name("cells.onnx")
         self.cells = None
+
+    def read_fragments(self, crops, matrix):
+        if matrix:
+            return [(item, False) for item in self.cells.read([c.pixels for c in crops], fragment=True)]
+        if self.adapted is None:
+            self.adapted = _line.LineReader(self.adapted_path)
+        groups = _selector.candidates(self.model, crops, self.adapted)
+        return [(self.selector.choose(group, fragment=True), group[0] is None) for group in groups]
 
     def read(self, layouts):
         # A matrix can have dozens of fragments. Keep batches bounded, and
@@ -355,10 +373,17 @@ class DisplayReader:
                 displays.append(i)
         if matrices and self.cells is None:
             self.cells = _line.LineReader(self.cells_path)
-        for indices, model in ((matrices, self.cells), (displays, self.model)):
+        for indices, matrix in ((matrices, True), (displays, False)):
             images = [t for i in indices for t in layouts[i].tokens if not isinstance(t, str)]
             readings = (item for start in range(0, len(images), 64)
-                        for item in model.read(images[start:start+64], fragment=True))
+                        for item in self.read_fragments(images[start:start+64], matrix))
             for i in indices:
-                results[i] = assemble(layouts[i].tokens, readings)
+                tokens = layouts[i].tokens
+                entries = [next(readings) for t in tokens if not isinstance(t, str)]
+                result = assemble(tokens, iter(value for value, _ in entries))
+                # When a rejected fragment is recovered, require confidence
+                # across the entire layout before displacing a fallback OCR.
+                if result and result[1] < .95 and any(retry for _, retry in entries):
+                    continue
+                results[i] = result
         return results

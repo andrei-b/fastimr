@@ -426,3 +426,103 @@ scores are development comparisons. The short-line result remained 711/746.
 The original T7 benchmark remained at 35/159 development and verified
 matches with the YAGF FastIMR helper. These results do not establish an
 improvement on naturally occurring complex book equations.
+
+## Scanned displays and resolution selection
+
+The generator composes fractions, radicals, sums, integrals and nested
+combinations from registered GTDB components. It uses real operators in
+training, including fraction rules stretched from minus signs. For validation
+and testing the source articles lack suitable radical and integral signs.
+Those two glyphs use TeX in these splits. The terms and limits still come
+from the respective held-out articles. Labels describe the ink, and the
+equations need not be mathematically true.
+
+The three training articles provide both the OCR and selector data. One
+other article supplies development data and two more supply the test set.
+The 2,800 training layouts yielded 8,624 leaf images from 2,717 displays
+whose segmented structure matched the intended layout. The reader learns
+to recognize these leaves. Structural parsing remains geometric.
+
+The original PNGs in [IM2LATEX-100K](https://huggingface.co/datasets/yuntian-deng/im2latex-100k)
+supply additional fraction arguments. Use the original configuration at
+revision 7f4160699e3fedcb2b50cae2c2bc52ac152f59c9. Point IM2 at the directory
+containing its train and val Parquet files. The extractor reads a single
+fraction per image, checks each argument against the vocabulary, and
+applies affine distortion, blur, ink spread, contrast changes and noise.
+It produced 3,200 training crops from 994 formulas and 402 development crops
+from 122 validation formulas. Only a subset of the dataset is supported.
+Automatic segmentation can introduce label errors.
+
+The teacher step sends generated **training** images to a user-specified
+PaddleOCR-VL-1.6 endpoint. Use a trusted endpoint. For this run a Jetson
+served the model over an SSH tunnel. The first 100 aligned formulas missed
+by the original reader yielded 85 matches after removing delimiters, font
+commands and spacing, and normalizing scripts. These contributed 295 extra
+distorted crops with the original labels. Teacher disagreements have no
+effect on the labels. Keep the teacher log with the run for repeatability.
+Inference requires neither network access nor a teacher.
+
+Install DuckDB in the training environment. Reuse GTDB, the extracted
+pieces and the original display training directory described above. Set
+TEACHER_URL to the chat completions URL. These commands replace the local
+adapted weights and selectors.
+
+~~~sh
+export PYTHONPATH="$PWD/src"
+out=build/layouts
+models=src/fastimr/models
+python training/scan_layouts.py "$GTDB" build/chains/pieces "$out"
+python training/im2_fragments.py "$IM2/train-00000-of-00001.parquet" "$IM2/val-00000-of-00001.parquet" "$out"
+python training/teach_layouts.py "$out" --url "$TEACHER_URL" --count 100
+python training/train_layouts.py "$out" build/display "$models/adapted.onnx"
+python training/train_selector.py "$out" build/chains/pieces "$models" --mode display
+python training/train_selector.py "$out" build/chains/pieces "$models" --mode wide
+python training/test_layouts.py
+python training/benchmark_layouts.py "$out/dev" "$out/test"
+python training/benchmark_chains.py build/chains/test build/chains/latex-test
+~~~
+
+The fit replays 12,280 TeX examples for a total of 24,399 crops per epoch.
+The best of six epochs by average exact rate across the three development
+sets was epoch two. Its unfiltered CTC scores were 955/1,354 on scan
+fragments, 1,199/1,200 on TeX and 387/402 on distorted IM2LATEX. TeX
+development strings can overlap training strings in this checkpoint score.
+
+After freezing both readers, each selector fits a regularized pairwise
+logistic regression on correct versus incorrect readings of the same crop.
+Fresh training compositions supplied 3,288 fragments and 1,199 eligible
+wide lines. Features include token confidence, view agreement, length loss
+and resampling height. The original prediction skips retries at 0.9998
+confidence or higher. For display fragments, retries use the adapted model
+at heights 26, 24, 28 and 22. Wide lines use the wide reader at 28, 26, 24,
+22 and 20. The output is always a whole candidate. If the original fragment
+was rejected, at least three adapted views must agree and the assembled
+display must score at least 0.95.
+
+| Complete display | Previous exact | Updated exact |
+| --- | ---: | ---: |
+| Fraction | 44/100 | 76/100 |
+| Radical | 56/100 | 83/100 |
+| Radical in fraction | 39/100 | 78/100 |
+| Sum | 27/100 | 68/100 |
+| Integral | 20/100 | 54/100 |
+| Sum of a fraction | 17/100 | 51/100 |
+| Integral of a fraction | 14/100 | 52/100 |
+| All | 217/700 | 462/700 |
+
+On this development comparison the adapted model alone reached 469 exact
+with 137 wrong and 94 rejected. Unrestricted selection reached 499 exact
+with 185 wrong and 16 rejected. The deployed setting favors abstention on
+unfamiliar notation and yielded 462 exact, 138 wrong and 100 rejected.
+On T7 the unrestricted selector added twelve wrong readings. The guarded
+version moved from 157 to 159 matches out of 446 scorable images and from
+32 to 31 different readings, with two punctuation differences in both runs.
+Old Scans moved from 3/62 to 4/62. The test articles were excluded from
+training. Benchmark errors were inspected during development, so use fresh
+pages for independent evaluation.
+
+The earlier clean display benchmark reached 800/800 after accounting for a
+detached integral tip. Direct line recognition reached 132/300 on GTDB
+chains, 59/120 on LaTeX-OCR chains and 100/100 on clean wide algebra.
+Token error on GTDB fell from 14.33% to 3.40%, largely because rejections
+fell from 38 to two. Wrong full-line readings increased from 133 to 166.

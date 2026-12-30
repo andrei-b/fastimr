@@ -128,6 +128,15 @@ the multiline sample above produces the following LaTeX inside math mode.
   separates rows, and uses line or display recognition for each. If a row
   fails, the whole block returns `None`. Confidence is the lowest row score.
 
+## Reading scanned equations
+
+Display mode compares the original fragment reader with a reader trained
+on scanned formula parts and distorted fraction crops. Wide equations in
+line mode also use multiple resolutions. A learned selector chooses a
+complete reading for each fragment or line. Retries take extra CPU time.
+Short lines and matrix cells keep their existing models. Inference is
+local. See the [experiment and limitations](training/README.md#scanned-displays-and-resolution-selection).
+
 ## Limits
 
 Display mode looks for a fraction bar with ink above and below, a radical with
