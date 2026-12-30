@@ -87,6 +87,9 @@ interior operator, balanced parentheses and a complete final operand.
 
 ## Long formulas
 
+The wide decoder also trains on short expressions cut from scanned journal
+pages and combined into longer lines. See the [scan training results](training/README.md#long-formulas-assembled-from-scans).
+
 Pass the complete horizontal crop, including both ends. The reader can use
 up to 3,072 pixels of normalized width. It keeps short equations on the
 original model and loads a separate wide algebra decoder on demand.

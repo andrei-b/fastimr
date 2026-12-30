@@ -348,3 +348,81 @@ typeset crops from a limited grammar. Training and evaluation share some
 equation patterns. On the earlier inline expression test the default reader
 retained 1,712/2,000 exact readings. The original short line benchmark
 remained at 711/746. Accuracy on complex scanned material can be much lower.
+
+## Long formulas assembled from scans
+
+The current wide model was adapted from `7ffe7f5` on 5,980 distinct lines.
+All five training sources target the existing single-line CTC vocabulary.
+Joining expressions with operators provides transcription examples. The
+resulting equalities can be mathematically false.
+
+| Source | Training lines | Processing |
+| --- | ---: | --- |
+| [GTDB-1](https://github.com/uchidalab/GTDB-Dataset) and Numdam | 2,000 | Align registered short formulas, scripts and operators into chains of 7–13 terms |
+| [LaTeX-OCR by lukbl](https://huggingface.co/datasets/lukbl/LaTeX-OCR-dataset) | 480 | Resize and join 1,054 distinct training images, with inserted equals signs |
+| [DeepMath-103K](https://huggingface.co/datasets/zwhe99/DeepMath-103K) | 500 | Typeset compatible spans from 953 questions using the question source of [Math-OCR-Zero](https://github.com/minlik/math-ocr-zero) |
+| Original wide training set | 1,600 | Reuse the clean typeset equations |
+| Font variation | 1,400 | Vary serif type, weight, scale, spacing and blur |
+
+The LaTeX-OCR source is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The DeepMath source is marked MIT. Only whitelisted tokens from question text
+reach the renderer. The Math-OCR-Zero answer labels and reasoning model are
+not used. Keep the GTDB source material local and consult the dataset authors'
+terms for use of the article scans. This repository includes no source pages.
+
+### Reproduce
+
+Use the CPU training environment above with OpenCV, DuckDB, and Poppler
+`pdfimages`. The inputs used here were the following.
+
+- `$GTDB` contains the six article PDFs, `GTDB-1.zip` and `registration.json`
+  from the YAGF GTDB reproduction archive. The registration file provides page
+  transforms and article splits. Training uses AIF 1999, ASENS 1970 and BSMF
+  1998. Validation uses AIF 1970. Testing uses ASENS 1997 and BSMF 1970.
+- `$PARQUET/latex-train.parquet` and `$PARQUET/latex-val.parquet` are the train
+  and validation files from revision `090b515ddbdae0db2f5395625224ee6338d1d5e3`
+  of lukbl/LaTeX-OCR-dataset. The validation images are reserved for evaluation.
+- `$PARQUET/deepmath.parquet` is the first of ten train shards at revision
+  `5cf055d1fe3d7a2eb19719ac020211469736ae44` of zwhe99/DeepMath-103K.
+- `build/fit-wide` is the original wide training directory described above,
+  with the original 1,600 training and 160 development images.
+
+Run from the root of FastIMR. Each composite directory includes a label
+manifest. Scan and external-data directories also record the source pieces.
+
+```sh
+export PYTHONPATH="$PWD/src"
+mkdir -p build/chains
+git show 7ffe7f5:src/fastimr/models/wide.onnx > build/chains/original.onnx
+python training/scan_chains.py "$GTDB" build/chains
+python training/extra_chains.py "$PARQUET" build/chains
+python training/chain_fonts.py build/chains/fonts
+python training/train_chains.py build/chains build/fit-wide build/chains/candidate.onnx build/chains/original.onnx
+python training/benchmark_chains.py build/chains/test build/chains/latex-test
+```
+
+The benchmark reads the model in the imported package. Training writes the
+candidate separately. The recurrent layer and output projection were updated
+for four epochs. Selection scores each development set by exact rate minus
+token error rate before syntax filtering, then sums the two scores. The best
+checkpoint came from epoch four. Using the same development score, the final
+weights mix 75% of that checkpoint with 25% of the starting weights.
+
+### Results in line mode
+
+| Images | Previous exact | Updated exact | Previous token error | Updated token error |
+| --- | ---: | ---: | ---: | ---: |
+| GTDB scan composites | 73/300 | 129/300 | 16.44% | 14.33% |
+| LaTeX-OCR composites | 32/120 | 56/120 | 20.80% | 10.18% |
+| Clean wide algebra | 100/100 | 98/100 | 0.00% | 0.04% |
+| Long sums | 99/100 | 99/100 | 1.17% | 1.17% |
+
+A rejected line counts as deletion of every token. Commands and simple
+scripts each count as one token. Source images are reused across composites
+within a split. The LaTeX-OCR evaluation contains combinations of 64 images.
+The test articles and validation images were excluded from fitting. An
+earlier candidate was evaluated before adding font variation, so these
+scores are development comparisons. The short-line result remained 711/746.
+The original T7 benchmark remained at 35/159 development and verified
+matches with the YAGF FastIMR helper. These results do not establish an
+improvement on naturally occurring complex book equations.
