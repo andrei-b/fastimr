@@ -269,7 +269,8 @@ python training/expression_data.py build/expr
 python training/scientific_train.py build/expr --expressions
 python training/expression_data.py build/expr --script-font /usr/share/fonts/truetype/lyx/rsfs10.ttf --shards 6
 python training/extend_expressions.py build/expr
-cp build/expr/extended.onnx src/fastimr/models/expression.onnx
+python training/refine_expressions.py build/expr build/expr/refined.onnx
+cp build/expr/refined.onnx src/fastimr/models/expression.onnx
 python training/evaluate_expressions.py build/expr
 ```
 
@@ -280,17 +281,32 @@ blur, thresholding and print damage. The second stage mixes 12,000 new
 crops with 12,000 from the first stage. It includes a second calligraphic
 typeface, more Greek pairs and indexed operators. Each stage has 500
 development examples and 1,000 test examples. All 43,000 LaTeX labels
-are distinct across these splits. The final model averages 90% of the
+are distinct across these splits. The 0.5.1 model averages 90% of the
 adapted weights with 10% of the first checkpoint.
+
+The refinement starts from that blend and keeps the convolutions frozen.
+It trains the recurrent layer and output head on ten pairs of 2,000-image
+training shards. Each pair combines both fonts. Heights vary between 20
+and 28 pixels to match the five inference sizes. Checkpoint selection uses
+the sum of exact matches on the two development sets. Leave OMP_THREAD_LIMIT
+unset when training so both PyTorch threads can run. The script checks
+that training and inference agree on a batch before the first update.
+
+The original 1,000-image test sets are unchanged. The table compares
+the 0.5.1 readers with the refined model and updated inline routing.
 
 | Synthetic set | Reader | Exact | Wrong | Rejected |
 | --- | --- | ---: | ---: | ---: |
 | General expressions | script (0.5.0 inline) | 14 | 925 | 61 |
-| General expressions | inline | 786 | 32 | 182 |
-| General expressions | expression | 826 | 20 | 154 |
+| General expressions | inline (0.5.1) | 786 | 32 | 182 |
+| General expressions | expression (0.5.1) | 826 | 20 | 154 |
+| General expressions | inline (refined) | 852 | 22 | 126 |
+| General expressions | expression (refined) | 863 | 18 | 119 |
 | Alternate expressions | script (0.5.0 inline) | 0 | 958 | 42 |
-| Alternate expressions | inline | 658 | 53 | 289 |
-| Alternate expressions | expression | 665 | 18 | 317 |
+| Alternate expressions | inline (0.5.1) | 658 | 53 | 289 |
+| Alternate expressions | expression (0.5.1) | 665 | 18 | 317 |
+| Alternate expressions | inline (refined) | 860 | 22 | 118 |
+| Alternate expressions | expression (refined) | 862 | 12 | 126 |
 
 These are top-choice matches after splitting on whitespace. The script
 reader is included to measure the effect of sending it whole expressions.

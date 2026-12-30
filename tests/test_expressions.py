@@ -1,5 +1,6 @@
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
@@ -30,6 +31,33 @@ class ExpressionTests(unittest.TestCase):
                     answer = reader.recognize(DATA / f"inline-expressions-{i}.png")
                     self.assertIsNotNone(answer)
                     self.assertEqual(answer.latex, expected)
+
+    def test_faint_star_and_conflicting_power(self):
+        for reader in (self.expression, self.inline):
+            self.assertEqual(reader.recognize(DATA / "faint-star.png").latex, r"M^{\ast}.")
+        # Reject the line prediction of R squared when the isolated script
+        # model sees a cube. Inline mode still has its whole-crop reading.
+        pair = DATA / "indexed-pair.png"
+        result = self.expression.recognize(pair)
+        if result:
+            self.assertEqual(result.latex, "(R^{3},s_{1})")
+        self.assertEqual(self.inline.recognize(pair).latex, "(R^{3},s_{1})")
+
+    def test_inline_expression_widths(self):
+        for name, expected in {
+            "indexed-operator": r"\wedge_{\mathcal{L}}",
+            "wide-inline": r"\mathcal{M}(1)\longrightarrow\mathcal{M}(3)\times\mathcal{M}(5)",
+        }.items():
+            with self.subTest(name=name):
+                results = self.inline.recognize_many([DATA / (name + ".png")] * 2)
+                for result in results:
+                    self.assertEqual(result.latex, expected)
+                if name == "wide-inline":
+                    self.assertFalse(results[0].alternatives)
+
+    def test_wide_inline_never_returns_centre_fragment(self):
+        with patch.object(self.inline._reader.expression, "read", return_value=[None]):
+            self.assertIsNone(self.inline.recognize(DATA / "wide-inline.png"))
 
     def test_compact_notation(self):
         expected = ["F'", r"L^{\ast}", "E(L)", r"S(\alpha,\beta)",

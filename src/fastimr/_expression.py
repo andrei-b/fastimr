@@ -2,6 +2,7 @@
 from collections import defaultdict
 import re
 import string
+from typing import NamedTuple
 
 import numpy as np
 from PIL import ImageOps
@@ -66,6 +67,7 @@ def valid(tokens):
 # pairs still go to their original readers.
 _LETTER = r"(?:[a-zA-Z]|\\[a-zA-Z]+)"
 _MARK = r"(?:'|[\^_]\{\\ast\})"
+_DECORATED = re.compile(_LETTER + _MARK + r"[.,]?")
 _ARG = _LETTER + r"(?:" + _MARK + r"|[\^_]\{[0-9ijkmn]\})?"
 _COMPACT = re.compile(_LETTER + "(?:" + _MARK + r"|\(" + _ARG + "(?:," + _ARG + r")?\))[.,]?")
 _PAIR = re.compile(r"\(" + _ARG + "," + _ARG + r"\)[.,]?")
@@ -171,34 +173,74 @@ class ExpressionReader:
         self.script = script
         self.script_path = path.with_name("inline-book-paired.onnx")
 
+    def _retry_mark(self, image, candidates):
+        # A tiny star or prime can disappear at an even resampling height.
+        # Require repeated evidence before retrying and a fresh consensus.
+        marks = [t for t, score, _ in candidates if score >= .55 and _DECORATED.fullmatch(t)]
+        if len(marks) < 2:
+            return None
+        views = [sci.prepare(image, h) for h in (21, 23, 25, 27, 29)]
+        retry = consensus(self.model.read([v for v in views if v is not None], decoder=decode))
+        return retry if retry and marks.count(retry[0]) >= 2 else None
+
     def read(self, groups):
         results = []
         answers = iter(self.model.read([v for _, group in groups for v in group], decoder=decode))
         for image, group in groups:
             candidates = [next(answers) for _ in group]
-            answer = consensus(candidates)
-            if not answer and (pair := pair_crops(image, candidates)):
+            answer = consensus(candidates) or self._retry_mark(image, candidates)
+            if (not answer or _PAIR.fullmatch(answer[0])) and (pair := pair_crops(image, candidates)):
                 pixels, suffix = pair
                 if self.script is None:
                     self.script = _engine.Reader(self.script_path)
                 parts = self.script.read(pixels)
                 best = [p["readings"][0] for p in parts if p["math"] >= .95 and p["readings"]]
-                if len(best) == 2 and all(r["confidence"] >= .90 and
-                                          _engine.PAIR_TEXT.fullmatch(r["text"]) for r in best):
-                    answer = ("(" + ",".join(r["text"] for r in best) + ")" + suffix,
-                              min(r["confidence"] for r in best))
+                if len(best) == 2 and all(_engine.PAIR_TEXT.fullmatch(r["text"]) for r in best):
+                    confidence = min(r["confidence"] for r in best)
+                    if confidence >= .90:
+                        answer = ("(" + ",".join(r["text"] for r in best) + ")" + suffix, confidence)
+                    elif answer:
+                        # One clear isolated script can contradict a line
+                        # reading even when the other half is uncertain.
+                        operands = answer[0].rstrip(".,")[1:-1].split(",")
+                        if any(r["confidence"] >= .95 and r["text"].replace(" ", "") != token
+                               for r, token in zip(best, operands, strict=True)):
+                            answer = None
             results.append(answer)
         return results
 
 
+class InlineInput(NamedTuple):
+    pixels: np.ndarray
+    expression: tuple
+    extended: bool
+    gate_only: bool
+
+
 def prepare_inline(image):
+    expression = prepare_expression(image)
+    if expression is None:
+        return None
+    gate_only = False
     try:
         compact = _engine.prepare(image)
     except ValueError:
-        return None
+        # A long expression can exceed the script model's width. Use the
+        # centre only to check for math, never as a reading of the full line.
+        gray = ImageOps.autocontrast(expression[0])
+        bounds = gray.point(lambda v: 255 if v < 190 else 0).getbbox()
+        if not bounds:
+            return None
+        ink = gray.crop(bounds)
+        middle, radius = ink.width // 2, 2 * ink.height
+        try:
+            compact = _engine.prepare(ink.crop((middle-radius, 0, middle+radius, ink.height)))
+        except ValueError:
+            return None
+        gate_only = True
     columns = np.flatnonzero((compact[0] > .25).any(axis=0))
     extended = len(columns) and columns[-1] - columns[0] >= 48
-    return compact, prepare_expression(image), extended
+    return InlineInput(compact, expression, extended, gate_only)
 
 
 class InlineReader:
@@ -207,16 +249,20 @@ class InlineReader:
         self.expression = ExpressionReader(models / "expression.onnx", self.script)
 
     def read(self, batch):
-        scripts = self.script.read([pixels for pixels, _, _ in batch])
-        candidates = [images if images and result["math"] >= _engine.MATH_THRESHOLD else (None, [])
-                      for (_, images, _), result in zip(batch, scripts, strict=True)]
+        scripts = self.script.read([item.pixels for item in batch])
+        candidates = [item.expression if result["math"] >= _engine.MATH_THRESHOLD else (None, [])
+                      for item, result in zip(batch, scripts, strict=True)]
         expressions = self.expression.read(candidates)
-        for result, (_, _, extended), expression in zip(scripts, batch, expressions, strict=True):
-            # The script model retains ordinary short powers and indices.
-            if not extended and expression and not _COMPACT.fullmatch(expression[0]):
-                continue
+        for result, item, expression in zip(scripts, batch, expressions, strict=True):
+            if item.gate_only:
+                result["readings"] = []
+            # An indexed operator can be as narrow as a single script pair.
+            if expression and not (item.extended or item.gate_only):
+                text = expression[0]
+                if not _COMPACT.fullmatch(text) and r"_{\mathcal{" not in text:
+                    continue
             if not expression:
-                if extended and result["readings"]:
+                if item.extended and result["readings"]:
                     top = result["readings"][0]
                     text = top["text"]
                     # Never replace a long span with a low-confidence fragment.

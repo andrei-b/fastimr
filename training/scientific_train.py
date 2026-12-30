@@ -18,11 +18,11 @@ from train import LineModel, batches, score
 
 
 @torch.no_grad()
-def cache(model, folder):
+def cache(model, folder, *, heights=None):
     buckets = defaultdict(list)
     for name, ids in json.loads((folder / "targets.json").read_text()).items():
         with Image.open(folder / name) as image:
-            x = sci.prepare(image)
+            x = sci.prepare(image, next(heights)) if heights is not None else sci.prepare(image)
         if x is None or x.shape[-1] // 4 < len(ids) + sum(a == b for a,b in zip(ids, ids[1:])):
             raise ValueError(f"Bad CTC crop: {folder / name}")
         buckets[x.shape[-1]].append((x, ids))

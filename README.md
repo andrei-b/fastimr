@@ -52,7 +52,9 @@ fastimr --mode line tests/data/line-7.png tests/data/line-8.png
 For longer crops the expression reader can replace a script prediction
 when at least two image sizes agree and the symbols pass syntax and score
 checks. For a known expression, `Reader("expression")` bypasses the math
-check and accepts wider inputs. Keep surrounding prose out of these crops.
+check. If a line exceeds the short script model’s width, inline mode checks
+the centre for math and uses only the full expression for transcription.
+Keep surrounding prose out of these crops.
 
 For a single prime, a star or a simple function call, three strong readings
 must agree. For pairs such as `(X_{1},Y_{2})`, the reader can use the two
@@ -131,8 +133,8 @@ on real scans. See [training and evaluation](training/README.md#scientific-reade
 for details and the offline workflow for reviewed corrections.
 
 On 2,000 synthetic multi-symbol crops from two expression generators,
-the default inline reader matched 1,444 references, returned 85 wrong
-readings and rejected 471. These samples focus on longer expressions.
+the default inline reader matched 1,712 references, returned 44 wrong
+readings and rejected 244. These samples focus on longer expressions.
 Calligraphic letters and small indices remain difficult in scanned text.
 See the [inline evaluation](training/README.md#inline-expressions-051).
 
