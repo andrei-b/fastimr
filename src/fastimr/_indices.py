@@ -91,20 +91,31 @@ def _minus_digit(ink):
     return len(rows) <= .34*h and .22*h <= rows.mean() <= .78*h
 
 
-class IndexReader:
-    def __init__(self):
+class MarkClassifier:
+    def __init__(self, filename, symbols):
+        self.filename = filename
+        self.symbols = symbols
         self.model = None
 
-    def _read(self, ink):
+    def read_many(self, crops):
         if self.model is None:
             from ._spatial import session
-            self.model = session(Path(__file__).with_name("models") / "indices.onnx")
-            if self.model.get_modelmeta().custom_metadata_map.get("symbols") != SYMBOLS:
+            model = session(Path(__file__).with_name("models") / self.filename)
+            if model.get_modelmeta().custom_metadata_map.get("symbols") != self.symbols:
                 raise ValueError("Incompatible index alphabet")
-        pixels = fit(ink)[None, None]
+            self.model = model
+        pixels = np.stack([fit(crop) for crop in crops])[:, None]
         scores, = self.model.run(None, {"ink": pixels})
-        label = "".join(SYMBOLS[i] for i in scores[0].argmax(axis=1)).rstrip()
-        return label, float(scores[0].max(axis=1).min())
+        return [("".join(self.symbols[i] for i in item.argmax(axis=1)).rstrip(),
+                 float(item.max(axis=1).min())) for item in scores]
+
+
+class IndexReader(MarkClassifier):
+    def __init__(self):
+        super().__init__("indices.onnx", SYMBOLS)
+
+    def _read(self, ink):
+        return self.read_many([ink])[0]
 
     def check(self, ink, parts, match, confidence, classify):
         base, position, index, extra, prime, stop = match.groups()

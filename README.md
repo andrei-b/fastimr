@@ -65,6 +65,15 @@ A second small model reads the whole index, including detached dots,
 asterisks, inverse powers and two-letter scripts such as `g_{ab}`. The verifier
 checks the base letter and the position of the mark before changing a
 reading. It can also check an index on a function name, as in `g_{ab}(x)`.
+
+A separate letter model checks Greek bases, arguments and one- or
+two-letter indices. It compares the whole mark with its individual letters
+when they separate cleanly, for example in `T_{\mu\nu}`, `A_{\mu i}` or
+`\lambda_{ij}(x)`. It uses the baseline to distinguish `T_{ix}` from
+`T_{i}x`. If the printed form is clear, the verifier can also distinguish
+variants such as `\phi` and `\varphi`. Tiny or broken glyphs can still
+confuse similar shapes such as Latin `r` and Greek `\tau`.
+
 The script and expression modes remain available as independent readers.
 For clients that combine these readers, InlineVerifier.check accepts a
 Pillow crop, candidate LaTeX, confidence and optional alternative strings.

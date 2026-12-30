@@ -6,7 +6,7 @@ import string
 import numpy as np
 from PIL import Image, ImageOps
 
-from . import _engine, _indices, _spatial
+from . import _engine, _indices, _letters, _spatial
 
 STYLES = {"mathbb": string.ascii_uppercase, "mathcal": string.ascii_uppercase,
           "mathfrak": string.ascii_letters}
@@ -89,6 +89,7 @@ class InlineVerifier:
     def __init__(self):
         self.model = None
         self.indices = _indices.IndexReader()
+        self.letters = _letters.LetterReader()
 
     def _classify(self, parts):
         if self.model is None:
@@ -107,7 +108,9 @@ class InlineVerifier:
         prime = _PRIME.fullmatch(text)
         relation = _RELATION.fullmatch(text)
         candidate = _indices.CANDIDATE.fullmatch(text)
-        if image is None or confidence < .35 or not (pair or binary or call or relation or candidate):
+        script = _letters.script_candidate(text)
+        function = _letters.CALL.fullmatch(text)
+        if image is None or confidence < .35 or not (binary or call or relation or candidate or script or function):
             return None
         ink = _ink(image)
         if ink is None:
@@ -132,6 +135,18 @@ class InlineVerifier:
                     and (left == binary[1]) != (right == binary[3])):
                 return left + "+" + right, min(a, b)
             return None
+        if (function and len(parts) >= 4
+                and parentheses(ink, parts[1][0], parts[3][0])):
+            checked = self.letters.call(ink, parts, function, self._classify)
+            if checked:
+                return checked
+        if (script and len(script[0]) < len(text) and len(parts) >= 5 and confidence >= .60
+                and parentheses(ink, parts[-3][0], parts[-1][0])):
+            # Check the index on the function name separately from its argument.
+            prefix = ink[:, :parts[-3][0][0]]
+            checked = self.letters.script(prefix, parts[:-3], script, confidence, self._classify)
+            if checked:
+                return checked[0] + text[len(script[0]):], min(confidence, checked[1])
         if call:
             if confidence < .65 or len(parts) < 4:
                 return None
@@ -170,6 +185,10 @@ class InlineVerifier:
             return None
         if candidate:
             checked = self.indices.check(ink, parts, candidate, confidence, self._classify)
+            if checked:
+                return checked
+        if script and script[0] == text:
+            checked = self.letters.script(ink, parts, script, confidence, self._classify)
             if checked:
                 return checked
         if not (pair or prime) or len(parts) != 2:

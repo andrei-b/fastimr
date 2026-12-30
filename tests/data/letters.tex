@@ -1,0 +1,35 @@
+% pdflatex letters.tex && pdftoppm -r 192 -gray -png letters.pdf letters
+\documentclass[10pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[paperwidth=34mm,paperheight=15mm,margin=2mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$#1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{T(\tau)}
+\sample{T(r)}
+\sample{T(\tau)_{i}}
+\sample{\varphi(g)}
+\sample{\phi(g)}
+\sample{T_{\mu\nu}}
+\sample{R^{\alpha\beta}}
+\sample{A_{i\mu}}
+\sample{A_{\mu i}}
+\sample{\Gamma^{ij}}
+\sample{\lambda_{ij}}
+\sample{g_{ij}}
+\sample{g_{i}j}
+\sample{g_{ii}}
+\sample{Q(\varepsilon)}
+\sample{\alpha^{n}}
+\sample{M_{\alpha}}
+\sample{\theta_{mn}}
+\sample{\varphi_{i}}
+\sample{\phi_{i}}
+\sample{T_{\mu\nu}(x)}
+\sample{\lambda_{ij}(x)}
+\sample{T_{i}x}
+\sample{T_{ix}}
+\sample{T_{\mu}x}
+\sample{A_{\alpha\beta}}
+\sample{A_{\alpha}\beta}
+\end{document}

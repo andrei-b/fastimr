@@ -805,3 +805,50 @@ example, a negative power needs a visibly separate horizontal minus.
 `tests/test_indices.py` uses independent TeX samples and checks that
 a baseline letter stays outside the preceding subscript. See
 `tests/data/indices.tex` for the rendering commands.
+
+## Greek letters and two-letter indices
+
+Run the following command using the same training environment and MathJax
+font directory as for the original index reader.
+
+~~~sh
+PYTHONPATH=src python training/train_indices.py --greek
+~~~
+
+This trains `src/fastimr/models/letters.onnx`. The generator attempts
+16,000 isolated glyphs and 40,000 pairs, with mixed alphabets, repeated
+letters and variable spacing. It discards empty crops. The bundled run
+used 55,992 synthetic crops. The original index model and its training
+command are unchanged. The new classifier has its own symbol table, so
+the sequence model keeps its original token IDs.
+
+Use pdfLaTeX with AMS fonts and geometry, and Poppler's pdftoppm, for
+the independent rendering check. To compare two checkouts, run the
+same evaluation script with each checkout's `src` on `PYTHONPATH`.
+
+~~~sh
+PYTHONPATH=src python training/evaluate_letters.py --seed 1874
+PYTHONPATH=src python training/evaluate_letters.py --boundaries
+~~~
+
+The first command evaluates the default inline reader on TeX crops at
+144, 192 and 240 dpi. Half are blurred and thresholded. It compares TeX
+tokens, so the separator in `\mu i` matters. The development seed is 631.
+The second seed, 1874, gave these counts after tuning. Some short terms
+can recur. These are synthetic rendering results and do not estimate
+accuracy on unseen books.
+
+| Group | Before (a982807) | With letter verification |
+|---|---:|---:|
+| Greek bases | 27/36 | 35/36 |
+| Greek arguments | 28/36 | 31/36 |
+| Latin pairs | 40/64 | 50/64 |
+| Greek pairs | 10/64 | 44/64 |
+| Mixed pairs | 20/64 | 43/64 |
+| Greek bases with Latin pairs | 18/64 | 39/64 |
+| Latin controls | 57/64 | 57/64 |
+
+The boundary check pairs 108 two-letter subscripts with 108 expressions
+in which the last letter is on the baseline. This diagnostic was used to
+tune placement. A false merge means that the entire output matches the
+two-letter form when the image shows a separate baseline letter.

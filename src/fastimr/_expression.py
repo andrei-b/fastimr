@@ -7,7 +7,7 @@ from typing import NamedTuple
 import numpy as np
 from PIL import Image, ImageOps
 
-from . import _alphabet, _engine, _indices, _line, _scientific as sci
+from . import _alphabet, _engine, _indices, _letters, _line, _scientific as sci
 
 BLACKBOARD = tuple(r"\mathbb{" + c + "}" for c in string.ascii_uppercase)
 LOWER = tuple("_{" + c + "}" for c in sci.CALLIGRAPHIC)
@@ -368,7 +368,9 @@ class InlineReader:
                         # Give a split index one chance to explain the entire
                         # span before discarding a low-confidence fragment.
                         checked = None
-                        if result["math"] >= .98 and _indices.CANDIDATE.fullmatch(text):
+                        if result["math"] >= .98 and (_indices.CANDIDATE.fullmatch(text)
+                                                       or _letters.script_candidate(text)
+                                                       or _letters.CALL.fullmatch(text)):
                             checked = self.verifier.check(item.expression[0], text, top["confidence"])
                         if checked:
                             result["readings"] = [{"text": checked[0], "confidence": checked[1]},
