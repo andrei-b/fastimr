@@ -170,6 +170,8 @@ def pair_crops(image, answers):
 class ExpressionReader:
     def __init__(self, path, script=None):
         self.model = _line.LineReader(path, symbols=SYMBOLS)
+        self.wide_path = path.with_name("wide.onnx")
+        self.wide = None
         self.script = script
         self.script_path = path.with_name("inline-book-paired.onnx")
 
@@ -183,12 +185,31 @@ class ExpressionReader:
         retry = consensus(self.model.read([v for v in views if v is not None], decoder=decode))
         return retry if retry and marks.count(retry[0]) >= 2 else None
 
+    def _wide_algebra(self, group, candidates):
+        # The algebra vocabulary lacks arrows and indexed operators. Require
+        # evidence of an ordinary relation before consulting this model.
+        if (len(group) < 3 or group[-1].shape[-1] <= _line.SHORT_WIDTH
+                or sum("=" in t for t, _, _ in candidates) < 2
+                or _line.has_long_bar(group[-1])):
+            return None
+        if self.wide is None:
+            self.wide = _line.LineReader(self.wide_path)
+        votes = defaultdict(list)
+        for reading in self.wide.read(group[-3:]):
+            if reading and reading[1] >= .98 and "=" in reading[0]:
+                votes[reading[0]].append(reading[1])
+        for text, scores in votes.items():
+            if len(scores) >= 2:
+                return text, min(scores)
+        return None
+
     def read(self, groups):
         results = []
         answers = iter(self.model.read([v for _, group in groups for v in group], decoder=decode))
         for image, group in groups:
             candidates = [next(answers) for _ in group]
-            answer = consensus(candidates) or self._retry_mark(image, candidates)
+            answer = (consensus(candidates) or self._wide_algebra(group, candidates)
+                      or self._retry_mark(image, candidates))
             if (not answer or _PAIR.fullmatch(answer[0])) and (pair := pair_crops(image, candidates)):
                 pixels, suffix = pair
                 if self.script is None:

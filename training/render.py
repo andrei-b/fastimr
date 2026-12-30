@@ -66,7 +66,8 @@ def render(out, samples, seed):
 
 
 def typeset(out, labels, rng, *, rows=32, dpi=144, amsmath=False, packages=(),
-            styles=("", "", "", "", r"\boldmath ", r"\small ", r"\large "), math_styles=("",), script_font=None):
+            styles=("", "", "", "", r"\boldmath ", r"\small ", r"\large "), math_styles=("",),
+            script_font=None, page_width=420):
     out.mkdir(parents=True, exist_ok=True)
     if 1024 % rows or dpi % 72:
         raise ValueError("Use row counts dividing 1024 and resolutions in multiples of 72 dpi")
@@ -76,10 +77,10 @@ def typeset(out, labels, rng, *, rows=32, dpi=144, amsmath=False, packages=(),
     with TemporaryDirectory() as tmp:
         path = Path(tmp)
         lines = [r"""\documentclass[12pt]{article}
-\usepackage[paperwidth=420bp,paperheight=1024bp,margin=0bp]{geometry}
+\usepackage[paperwidth=%dbp,paperheight=1024bp,margin=0bp]{geometry}
 \pagestyle{empty}
 \setlength{\parindent}{0pt}
-\setlength{\topskip}{0pt}"""]
+\setlength{\topskip}{0pt}""" % page_width]
         if amsmath:
             lines.append(r"\usepackage{amsmath}")
         for package in packages:
@@ -100,7 +101,7 @@ def typeset(out, labels, rng, *, rows=32, dpi=144, amsmath=False, packages=(),
                 lines.append(r"\newpage")
             style = rng.choice(styles)
             math = rng.choice(math_styles) if len(math_styles) > 1 else math_styles[0]
-            lines.append(r"\vbox to %dbp{\vfil\hbox to 420bp{\hfil " % height + style +
+            lines.append(r"\vbox to %dbp{\vfil\hbox to %dbp{\hfil " % (height, page_width) + style +
                          "$" + math + tex(expr) + r"$\hfil}\vfil}")
         lines.append(r"\end{document}")
         (path / "lines.tex").write_text("\n".join(lines))
@@ -113,9 +114,9 @@ def typeset(out, labels, rng, *, rows=32, dpi=144, amsmath=False, packages=(),
                 with Image.open(path / f"sheet{i//rows+1}.pgm") as page:
                     sheet = page.copy()
             y = (i % rows) * height * scale
-            crop = sheet.crop((0, y, 420 * scale, y + height * scale))
+            crop = sheet.crop((0, y, page_width * scale, y + height * scale))
             box = crop.point(lambda v: 255 if v < 230 else 0).getbbox()
-            if not box or min(box[:2]) == 0 or box[2] == 420 * scale or box[3] == height * scale:
+            if not box or min(box[:2]) == 0 or box[2] == page_width * scale or box[3] == height * scale:
                 raise ValueError(f"Clipped line {i}: {labels[name]}, {box}")
             crop.crop(box).save(out / name, compress_level=1)
     (out / "labels.json").write_text(json.dumps(labels, ensure_ascii=False, indent=2))

@@ -1,7 +1,7 @@
 # Single-line equation reader
 
-The line reader normalizes ink to a height of up to 26 pixels on a 32-pixel
-canvas. It selects a width of 64 to 384 pixels in steps of 64. Width buckets
+The line reader normalizes ink to a height of up to 28 pixels on a 32-pixel
+canvas. It selects a width of 64 to 3,072 pixels in steps of 64. Width buckets
 keep the padding of each line fixed regardless of other images in the batch.
 
 Training starts from the four convolutional layers and bidirectional LSTM
@@ -33,7 +33,7 @@ python training/benchmark.py build/line --mode line
 ```
 
 The last export command replaces the local line model. It checks ONNX Runtime
-against PyTorch for all six widths in batches of two. The training scripts
+against PyTorch across the supported widths in batches of two. The training scripts
 work with a local copy of the bundled inline model. There is no training data
 download.
 
@@ -313,3 +313,38 @@ reader is included to measure the effect of sending it whole expressions.
 Neither set measures isolated scripts, prose detection or accuracy on books.
 The alternate set changes both notation and font. The scores exclude any
 YAGF retries or book context.
+
+## Long formulas
+
+The wide decoder starts from the original `line.onnx`. Its four convolutional
+layers stay frozen. Training updates the bidirectional LSTM and CTC projection
+on 1,600 synthetic equations, including scripts, mixed coefficients and Greek
+letters. The best of eight epochs is chosen on 160 additional formulas.
+The development score at height 26 rose from 148 to 158 exact token sequences.
+At inference, line mode uses the original model up to width 384 and a target
+height of 28 for wider lines. The ONNX export checks batches of two at all
+48 widths. Larger images use smaller batches to bound working memory.
+
+Run from the checkout with the dependencies described above. The first
+command writes a candidate model for comparison. The scoring command uses
+the installed weights in the selected source tree.
+
+```sh
+export PYTHONPATH="$PWD/src"
+python training/train_wide.py build/fit-wide build/fit-wide/wide.onnx
+python training/long_formulas.py build/wide-test --seed 809 --count 100
+python training/long_formulas.py build/wide-test --score
+```
+
+| Synthetic crops | Reader | Previous (4b425d9) | Wide support | New rejections |
+| --- | --- | ---: | ---: | ---: |
+| Arithmetic sums | line | 0/100 | 99/100 | 1 |
+| Algebra with scripts | line | 0/100 | 100/100 | 0 |
+| Arrow chains | scientific | 67/100 | 95/100 | 5 |
+| Fraction chains | display | 100/100 | 100/100 | 0 |
+
+Scores count complete LaTeX matches ignoring whitespace. These are clean
+typeset crops from a limited grammar. Training and evaluation share some
+equation patterns. On the earlier inline expression test the default reader
+retained 1,712/2,000 exact readings. The original short line benchmark
+remained at 711/746. Accuracy on complex scanned material can be much lower.

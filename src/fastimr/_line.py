@@ -11,7 +11,8 @@ GLYPHS = string.ascii_letters + string.digits + "+-=()<>≤≥≠×αβγδθλ�
 SCRIPTS = string.digits + "ijkmn"
 SYMBOLS = ("", *GLYPHS, *(s + "{" + c + "}" for s in "_^" for c in SCRIPTS))
 HEIGHT = 32
-WIDTH = 384
+SHORT_WIDTH = 384
+WIDTH = 3072
 
 
 def prepare(image, height=26, *, max_width=WIDTH):
@@ -29,6 +30,45 @@ def prepare(image, height=26, *, max_width=WIDTH):
     y = (HEIGHT - h) // 2
     pixels[0, y:y+h, 4:4+w] = 1 - np.asarray(ink.resize((w, h), Image.Resampling.BILINEAR)) / 255
     return pixels
+
+
+def equation_ink(gray):
+    """Exclude a detached sentence stop from an equation-only crop."""
+    box = gray.point(lambda v: 255 if v < 190 else 0).getbbox()
+    if not box:
+        return gray
+    ink = gray.crop(box)
+    w, h = ink.size
+    if w < 2*h or h < 14:
+        return ink
+    # A prime sits high. A script is usually taller. Require a clear gap and
+    # a single compact mark in the lower right, away from surrounding ink.
+    mask = np.asarray(ink) < 190
+    gaps = np.flatnonzero(~mask.any(axis=0))
+    if not len(gaps):
+        return ink
+    start = int(gaps[-1]) + 1
+    if w-start > .22*h:
+        return ink
+    ys = np.flatnonzero(mask[:, start:].any(axis=1))
+    height = ys[-1]-ys[0]+1
+    if (ys[0] >= .6*h and height <= .4*h and not (np.diff(ys) > 1).any()
+            and (height <= .23*h or (w-start <= .18*h and height >= 1.5*(w-start)))):
+        return ink.crop((0, 0, start, h))
+    return ink
+
+
+def has_long_bar(pixels):
+    """The algebra head can mistake arrow shafts or fraction bars for minus signs."""
+    mask = pixels[0] > .24
+    _, edges = np.nonzero(np.diff(mask, axis=1, prepend=False, append=False))
+    height = mask.any(axis=1).sum()
+    return bool(len(edges) and (edges[1::2] - edges[::2]).max() > 1.15 * height)
+
+
+def prepare_equation(image):
+    ink = equation_ink(ImageOps.autocontrast(image.convert("L")))
+    return prepare(ink, 28 if 26 * ink.width > (SHORT_WIDTH - 8) * ink.height else 26)
 
 
 def latex(ids):
@@ -104,9 +144,38 @@ class LineReader:
         for i, image in enumerate(images):
             groups.setdefault(image.shape[-1], []).append(i)
         results = [None] * len(images)
-        for indices in groups.values():
-            batch = np.stack([images[i] for i in indices])
-            logits, = self.session.run(["logits"], {"image": batch})
-            for i, row in zip(indices, logits, strict=True):
-                results[i] = decoder(row, fragment=fragment)
+        for width, indices in groups.items():
+            # Bound feature-map memory even for five views of 32 wide crops.
+            limit = max(1, 32 * SHORT_WIDTH // width)
+            for start in range(0, len(indices), limit):
+                chunk = indices[start:start+limit]
+                batch = np.stack([images[i] for i in chunk])
+                logits, = self.session.run(["logits"], {"image": batch})
+                for i, row in zip(chunk, logits, strict=True):
+                    results[i] = decoder(row, fragment=fragment)
+        return results
+
+
+class EquationReader:
+    """Keep the original weights for short equations and load the wide model on demand."""
+
+    def __init__(self, models):
+        self.short = LineReader(models / "line.onnx")
+        self.wide_path = models / "wide.onnx"
+        self.wide = None
+
+    def read(self, images):
+        results = [None] * len(images)
+        for wide in (False, True):
+            indices = [i for i, im in enumerate(images) if (im.shape[-1] > SHORT_WIDTH) == wide]
+            if wide:
+                indices = [i for i in indices if not has_long_bar(images[i])]
+            if not indices:
+                continue
+            if wide and self.wide is None:
+                self.wide = LineReader(self.wide_path)
+            reader = self.wide if wide else self.short
+            answers = reader.read([images[i] for i in indices])
+            for i, answer in zip(indices, answers, strict=True):
+                results[i] = answer
         return results

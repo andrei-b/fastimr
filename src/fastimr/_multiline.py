@@ -53,7 +53,7 @@ def prepare(image):
         row = gray.crop((0, top, gray.width, bottom))
         layout = _display.prepare(row)
         if layout is None:
-            pixels = _line.prepare(row)
+            pixels = _line.prepare_equation(row)
             if pixels is None:
                 return None
             rows.append(pixels)
@@ -64,7 +64,7 @@ def prepare(image):
 
 class MultilineReader:
     def __init__(self, models):
-        self.line = _line.LineReader(models / "line.onnx")
+        self.line = _line.EquationReader(models)
         self.display = _display.DisplayReader(models / "fragments.onnx")
 
     def read(self, blocks):

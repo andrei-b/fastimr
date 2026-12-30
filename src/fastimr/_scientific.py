@@ -32,7 +32,7 @@ def latex(tokens):
     return "".join(parts)
 
 
-WIDTH = 768
+WIDTH = _line.WIDTH
 
 
 def prepare(image, height=26):

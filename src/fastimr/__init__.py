@@ -46,7 +46,7 @@ def _prepare(crop: Crop, mode: str):
     if mode == "display":
         return _display.prepare(crop)
     if mode == "line":
-        return _line.prepare(crop)
+        return _line.prepare_equation(crop)
     try:
         return _engine.prepare(crop)
     except ValueError:  # Blank or too wide to normalize.
@@ -66,7 +66,7 @@ class Reader:
         elif mode == "script":
             self._reader = _engine.Reader(models / "inline-book-paired.onnx")
         elif mode == "line":
-            self._reader = _line.LineReader(models / "line.onnx")
+            self._reader = _line.EquationReader(models)
         elif mode == "display":
             self._reader = _display.DisplayReader(models / "fragments.onnx")
         elif mode == "scientific":

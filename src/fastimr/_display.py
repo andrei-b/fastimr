@@ -283,11 +283,19 @@ def prepare(image):
         return None
     gray = np.asarray(gray.crop(box))
     h, w = gray.shape
-    if h < 14 or h > 1024 or w > 8192 or w > 32*h:
+    if h < 14 or h > 1024 or w > 8192 or w > 128*h:
         return None
     marks = components(gray < 190)
-    if not marks or len(marks) > 160:
+    if not marks or len(marks) > 400:
         return None
+    # A full stop can lie under the very end of a radical's overbar.
+    # Inspect components here so the overbar itself remains intact.
+    last = max(marks, key=lambda mark: mark.left)
+    if (w >= 2*h and last.w <= .18*h and last.h <= .32*h and last.top >= .65*h
+            and any(symbol(m) == "sqrt" for m in marks)
+            and all(m is last or m.right < last.left or
+                    (symbol(m) == "sqrt" and m.right <= last.left + 1) for m in marks)):
+        marks.remove(last)
     grid = matrix(marks, h)
     if grid is None:
         tokens = expression(gray, marks)

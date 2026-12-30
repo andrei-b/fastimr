@@ -85,6 +85,28 @@ or rejected crops. Unreadable files raise an error. Inline and script modes requ
 score of at least 0.90. Line mode requires a confidence of at least 0.80, an
 interior operator, balanced parentheses and a complete final operand.
 
+## Long formulas
+
+Pass the complete horizontal crop, including both ends. The reader can use
+up to 3,072 pixels of normalized width. It keeps short equations on the
+original model and loads a separate wide algebra decoder on demand.
+
+- Use `Reader("line")` for arithmetic and algebra. Try
+  `fastimr --mode line tests/data/wide-algebra.png`.
+- Use `Reader("scientific")` for chains of arrows. The algebra model
+  declines wide crops with long horizontal strokes to avoid reading arrows
+  as minus signs.
+- For inline algebra, the expression reader can retry a long equality with
+  the wide decoder. Two confident readings at different scales must agree.
+- Use `Reader("display")` for stacked fractions and radicals, and
+  `Reader("multiline")` for a block of equations. The line and display
+  readers can exclude a small detached sentence stop at the right edge.
+
+Very long lines can still shrink below the minimum readable height.
+Wider inputs do not expand the vocabulary. Complex scripts, unusual fonts,
+noisy scans and tightly packed layouts remain difficult. See the
+[long formula benchmark](training/README.md#long-formulas).
+
 ## Reading structured equations
 
 Use `amsmath` when typesetting matrices and aligned equations. For example,
