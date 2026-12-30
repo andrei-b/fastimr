@@ -758,3 +758,24 @@ python training/benchmark_spatial.py "$out/chains" "$out/chains-after.jsonl"
 python training/benchmark_spatial.py "$BOOKS/verified" "$out/books-before.jsonl" --single-pass
 python training/benchmark_spatial.py "$BOOKS/verified" "$out/books-after.jsonl"
 ~~~
+
+## Inline alphabet classifier
+
+Run the following command from the project root with the training
+dependencies installed. The default font location is the MathJax OpenType
+directory from Debian or Ubuntu. Pass --fonts to use another directory
+with the same font files.
+
+~~~sh
+PYTHONPATH=src python training/train_alphabet.py
+~~~
+
+The trainer renders 207 glyph classes with Pillow, varies stroke width,
+contrast, aspect ratio, tilt and resolution, and trains a small convolutional
+network on 24 by 24 ink samples. The exported alphabet.onnx contains the
+ordered label vocabulary. Inference uses the bundled weights only.
+The classifier is a second opinion on short sequences. Its input contains
+one glyph at a time, so it cannot determine the vertical role of a script
+or whether a crop is prose. The inline reader checks both separately.
+The tests in tests/test_alphabet.py use independent TeX rendering from
+tests/data/alphabets.tex.

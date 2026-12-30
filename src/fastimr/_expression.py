@@ -7,7 +7,7 @@ from typing import NamedTuple
 import numpy as np
 from PIL import ImageOps
 
-from . import _engine, _line, _scientific as sci
+from . import _alphabet, _engine, _line, _scientific as sci
 
 BLACKBOARD = tuple(r"\mathbb{" + c + "}" for c in string.ascii_uppercase)
 LOWER = tuple("_{" + c + "}" for c in sci.CALLIGRAPHIC)
@@ -287,6 +287,7 @@ def prepare_inline(image):
 
 class InlineReader:
     def __init__(self, models):
+        self.verifier = _alphabet.InlineVerifier()
         self.script = _engine.Reader(models / "inline-book-paired.onnx")
         self.expression = ExpressionReader(models / "expression.onnx", self.script)
 
@@ -320,4 +321,15 @@ class InlineReader:
         missing = (i for i, r in enumerate(scripts) if not r["readings"])
         for i, (text, confidence) in self.expression.retry_scans(candidates, missing, scripts=True):
             scripts[i]["readings"] = [{"text": text, "confidence": confidence}]
+        for item, result in zip(batch, scripts, strict=True):
+            readings = result["readings"]
+            if result["math"] < .98 or not readings:
+                continue
+            best = readings[0]
+            checked = self.verifier.check(item.expression[0], best["text"], best["confidence"],
+                                          [r["text"] for r in readings[1:]])
+            if checked:
+                text, confidence = checked
+                result["readings"] = [{"text": text, "confidence": confidence},
+                                      *(r for r in readings if r["text"] != text)]
         return scripts

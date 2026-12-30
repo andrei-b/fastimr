@@ -1,0 +1,16 @@
+% pdflatex alphabets.tex && pdftoppm -r 192 -gray -png alphabets.pdf alphabets
+\documentclass[10pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[paperwidth=34mm,paperheight=15mm,margin=2mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$#1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{\mathfrak{S}_{0}}
+\sample{\mathbb{R}^{3}}
+\sample{\mathcal{F}_{2}}
+\sample{\Theta_{0}}
+\sample{x=y}
+\sample{x-y}
+\sample{p'}
+\sample{p^{i}}
+\end{document}

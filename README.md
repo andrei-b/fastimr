@@ -57,6 +57,16 @@ check. If a line exceeds the short script model’s width, inline mode checks
 the centre for math and uses only the full expression for transcription.
 Keep surrounding prose out of these crops.
 
+Inline mode also checks individual printed glyphs in short scripts,
+function calls and simple binary expressions. The bundled CPU classifier
+distinguishes Fraktur, calligraphic and blackboard-bold letters. It uses
+the position of each mark to separate a subscript from a superscript.
+The script and expression modes remain available as independent readers.
+For clients that combine these readers, InlineVerifier.check accepts a
+Pillow crop, candidate LaTeX, confidence and optional alternative strings.
+It returns a checked LaTeX and score pair, or None when the evidence is
+insufficient. Clients should apply the math gate before calling it.
+
 For a short span left unread, inline and expression modes can retry the
 full crop with a model trained on scans and distorted print. It requires
 three agreeing views and keeps the original reader’s accepted answers.

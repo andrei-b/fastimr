@@ -8,8 +8,9 @@ from typing import Iterable
 from PIL import Image
 
 from . import _display, _engine, _expression, _line, _multiline, _scientific, _spatial
+from ._alphabet import InlineVerifier
 
-__all__ = ["Reader", "Reading", "Result"]
+__all__ = ["InlineVerifier", "Reader", "Reading", "Result"]
 Crop = str | PathLike[str] | Image.Image
 
 
