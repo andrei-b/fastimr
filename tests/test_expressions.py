@@ -56,8 +56,14 @@ class ExpressionTests(unittest.TestCase):
                     self.assertFalse(results[0].alternatives)
 
     def test_wide_inline_never_returns_centre_fragment(self):
-        with patch.object(self.inline._reader.expression, "read", return_value=[None]):
-            self.assertIsNone(self.inline.recognize(DATA / "wide-inline.png"))
+        image = DATA / "wide-inline.png"
+        reader = self.inline._reader.expression
+        with patch.object(reader, "read", return_value=[None]):
+            # Only the second full-crop reader can recover the line.
+            self.assertEqual(self.inline.recognize(image).latex,
+                             r"\mathcal{M}(1)\longrightarrow\mathcal{M}(3)\times\mathcal{M}(5)")
+            with patch.object(reader, "retry_scans", return_value=[]):
+                self.assertIsNone(self.inline.recognize(image))
 
     def test_compact_notation(self):
         expected = ["F'", r"L^{\ast}", "E(L)", r"S(\alpha,\beta)",

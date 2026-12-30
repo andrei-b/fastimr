@@ -220,7 +220,7 @@ def combine(parts, rng):
     return result
 
 
-def generate(pool, out, split, count, seed):
+def generate(pool, out, split, count, seed, *, inline=False):
     rng = random.Random(seed)
     buckets = defaultdict(list)
     articles = {}
@@ -242,8 +242,8 @@ def generate(pool, out, split, count, seed):
     for _ in range(count * 20):
         if len(labels) >= count:
             break
-        terms = rng.randint(7, 13)
-        equal = rng.randint(2, terms-2)
+        terms = rng.randint(2, 4) if inline else rng.randint(7, 13)
+        equal = rng.randint(1, terms-1) if inline else rng.randint(2, terms-2)
         pieces = []
         for i in range(terms):
             if i:
@@ -255,7 +255,8 @@ def generate(pool, out, split, count, seed):
         if label in seen:
             continue
         image = combine(pieces, rng)
-        if not 16 <= image.width/image.height <= 65:
+        low, high = (3, 20) if inline else (16, 65)
+        if not low <= image.width/image.height <= high:
             continue
         name = f"{len(labels):05}.png"
         image.save(out / name, compress_level=1)
@@ -263,7 +264,7 @@ def generate(pool, out, split, count, seed):
         sources[name] = [p.source for p in pieces]
         seen.add(label)
     if len(labels) != count:
-        raise ValueError("Too few distinct wide equations")
+        raise ValueError("Too few distinct equations")
     (out / "labels.json").write_text(json.dumps(labels, indent=2))
     (out / "sources.json").write_text(json.dumps(sources))
     print(split, count, "unique pieces", len({x for line in sources.values() for x in line}), flush=True)

@@ -57,6 +57,11 @@ check. If a line exceeds the short script model’s width, inline mode checks
 the centre for math and uses only the full expression for transcription.
 Keep surrounding prose out of these crops.
 
+For a short span left unread, inline and expression modes can retry the
+full crop with a model trained on scans and distorted print. It requires
+three agreeing views and keeps the original reader’s accepted answers.
+The standalone script mode retains its original model.
+
 For a single prime, a star or a simple function call, three strong readings
 must agree. For pairs such as `(X_{1},Y_{2})`, the reader can use the two
 scripts separately when the parentheses and comma are clear. A single
@@ -203,10 +208,12 @@ on real scans. See [training and evaluation](training/README.md#scientific-reade
 for details and the offline workflow for reviewed corrections.
 
 On 2,000 synthetic multi-symbol crops from two expression generators,
-the default inline reader matched 1,712 references, returned 44 wrong
-readings and rejected 244. These samples focus on longer expressions.
+the default inline reader matched 1,716 references, returned 44 wrong
+readings and rejected 240. These samples focus on longer expressions.
 Calligraphic letters and small indices remain difficult in scanned text.
-See the [inline evaluation](training/README.md#inline-expressions-051).
+On 710 short terms from two held-out GTDB articles, the scan retry
+raised exact matches from 636 to 643. See the [inline scan
+evaluation](training/README.md#inline-scans).
 
 ## Models, benchmarks and tests
 

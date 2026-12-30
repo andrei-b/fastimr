@@ -314,6 +314,79 @@ Neither set measures isolated scripts, prose detection or accuracy on books.
 The alternate set changes both notation and font. The scores exclude any
 YAGF retries or book context.
 
+## Inline scans
+
+The supplemental reader uses the original expression encoder and adds
+single Latin letters in either script position. The updated recurrent
+layer and 361-class CTC head live in `inline-scan.onnx`. In inline mode
+the math gate and the existing script and expression readers run first.
+Only a blank result can trigger the supplemental reader. Expression mode
+can retry expressions, while isolated script pairs require inline mode.
+The retry uses the complete crop at five heights up to 28 pixels and
+skips normalized widths above 640 pixels. Three views must agree, with
+minimum token scores of at least 0.92, 0.85 and 0.80 in descending order.
+
+The training mix includes 18,077 new examples after image deduplication
+and filtering. Some examples come from already segmented display layouts.
+An unsupported command disqualifies the whole label. Flattening a display
+would teach the wrong reading order.
+
+| Source | Crops |
+| --- | ---: |
+| GTDB terms, GTDB chains and segmented layout parts | 7,647 |
+| Distorted IM2LATEX arguments | 1,540 |
+| Jetson-verified training variants | 295 |
+| IBEM, UniMER and reviewed training crops | 188 |
+| LaTeX-OCR images and chains | 1,906 |
+| DeepMath typeset terms and chains | 1,626 |
+| Additional fonts and generated calls or scripts | 4,875 |
+
+Each of five epochs also includes 2,000 examples from each original
+expression generator. The convolutional features stay frozen. Checkpoint
+selection weights exact rates on the scan, general and alternate development
+sets 4 to 1 to 1. The fifth epoch improved the raw scan development result
+from 204 to 736 of 1,128 at a single sampled height. Raw accuracy on the
+other two sets declined, so the existing reader keeps priority.
+
+Use the GTDB pieces, chains, Parquet inputs and layouts described below.
+`BOOKS` points to a local corpus containing `previous/ibem.json` with
+relative crop paths and `round2/development/{views.json,rules.jsonl,images}`.
+Only training records are eligible. `CONTROLS` contains the reserved short
+script PNGs. The generator records the source and label of each example.
+Keep the images local.
+
+```sh
+export PYTHONPATH="$PWD/src"
+out=build/inline-scan
+python training/inline_data.py build/chains/pieces build/layouts build/chains "$PARQUET" "$BOOKS" "$out" --reserve "$CONTROLS"
+python training/train_inline_scan.py "$out" build/expr src/fastimr/models/inline-scan.onnx --epochs 5
+python training/benchmark_inline.py build/chains/pieces build/layouts --ibem "$BOOKS/previous/ibem.json" --composites "$out/composites"
+python training/evaluate_expressions.py build/expr
+```
+
+The comparisons below use the same crops before and after the retry.
+GTDB articles and IBEM documents are separated by split. Terms can recur.
+The benchmark removes whitespace and outer dollar signs. The two original
+synthetic tests use their existing whitespace token comparison. The retry
+threshold was refined after inspecting initial results, so these figures
+describe regression benchmarks. Composites and layout parts reuse source
+scans and should be reported separately.
+
+| Default inline reader | Previous exact | New exact | New wrong | New blank |
+| --- | ---: | ---: | ---: | ---: |
+| GTDB scripts, calls and binary terms (710) | 636 | 643 | 54 | 13 |
+| Short composites of GTDB pieces (300) | 130 | 173 | 40 | 87 |
+| Reconstructed layout parts (828) | 650 | 668 | 111 | 49 |
+| IBEM development (49) | 40 | 41 | 5 | 3 |
+| General and alternate expressions (2,000) | 1,712 | 1,716 | 44 | 240 |
+
+On the layout parts one extra answer was wrong. Similar letters and digits
+remain difficult, particularly lowercase L and the digit one. Both inline
+and expression modes rejected all 114 prose controls. The dedicated script
+model is unchanged. YAGF uses its own expression and script routing. Its
+IBEM development score after MathML comparison rose from 30 to 34 of 49
+with five incorrect readings in both runs.
+
 ## Long formulas
 
 The wide decoder starts from the original `line.onnx`. Its four convolutional

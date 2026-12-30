@@ -170,6 +170,8 @@ def pair_crops(image, answers):
 class ExpressionReader:
     def __init__(self, path, script=None):
         self.model = _line.LineReader(path, symbols=SYMBOLS)
+        self.scan_path = path.with_name("inline-scan.onnx")
+        self.scan = None
         self.wide_path = path.with_name("wide.onnx")
         self.wide = None
         self.script = script
@@ -203,7 +205,22 @@ class ExpressionReader:
                 return text, min(scores)
         return None
 
-    def read(self, groups):
+    def retry_scans(self, groups, missing, *, scripts=False):
+        # Only retry complete short spans, never the centre crop used for gating.
+        pending = {i: groups[i][1] for i in missing
+                   if len(groups[i][1]) == 5 and groups[i][1][-1].shape[-1] <= 640}
+        if not pending:
+            return
+        if self.scan is None:
+            from ._scan import ScanReader
+
+            self.scan = ScanReader(self.scan_path)
+        answers = self.scan.read(pending.values(), scripts=scripts)
+        for i, answer in zip(pending, answers, strict=True):
+            if answer:
+                yield i, answer
+
+    def read(self, groups, *, retry=True):
         results = []
         answers = iter(self.model.read([v for _, group in groups for v in group], decoder=decode))
         for image, group in groups:
@@ -228,6 +245,10 @@ class ExpressionReader:
                                for r, token in zip(best, operands, strict=True)):
                             answer = None
             results.append(answer)
+        if retry:
+            missing = (i for i, answer in enumerate(results) if answer is None)
+            for i, answer in self.retry_scans(groups, missing):
+                results[i] = answer
         return results
 
 
@@ -273,7 +294,7 @@ class InlineReader:
         scripts = self.script.read([item.pixels for item in batch])
         candidates = [item.expression if result["math"] >= _engine.MATH_THRESHOLD else (None, [])
                       for item, result in zip(batch, scripts, strict=True)]
-        expressions = self.expression.read(candidates)
+        expressions = self.expression.read(candidates, retry=False)
         for result, item, expression in zip(scripts, batch, expressions, strict=True):
             if item.gate_only:
                 result["readings"] = []
@@ -294,4 +315,9 @@ class InlineReader:
             latex, confidence = expression
             others = [r for r in result["readings"] if r["text"] != latex]
             result["readings"] = [{"text": latex, "confidence": confidence}, *others]
+        # A further pass can fill abstentions while leaving accepted script
+        # and expression predictions and their alternative rankings intact.
+        missing = (i for i, r in enumerate(scripts) if not r["readings"])
+        for i, (text, confidence) in self.expression.retry_scans(candidates, missing, scripts=True):
+            scripts[i]["readings"] = [{"text": text, "confidence": confidence}]
         return scripts
