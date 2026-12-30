@@ -38,7 +38,7 @@ def _prepare(crop: Crop, mode: str):
     if mode == "inline":
         return _expression.prepare_inline(crop)
     if mode == "expression":
-        return _expression.views(crop) or None
+        return _expression.prepare_expression(crop)
     if mode == "scientific":
         return _scientific.prepare(crop)
     if mode == "multiline":

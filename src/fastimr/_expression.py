@@ -1,5 +1,6 @@
 """Printed, single-line expressions embedded in prose."""
 from collections import defaultdict
+import re
 import string
 
 import numpy as np
@@ -60,12 +61,20 @@ def valid(tokens):
     return operand and not stack and structure
 
 
+# Simple calls and decorated letters lack the binary operator required
+# by valid(). Keep the grammar narrow so that prose and ordinary script
+# pairs still go to their original readers.
+_LETTER = r"(?:[a-zA-Z]|\\[a-zA-Z]+)"
+_MARK = r"(?:'|[\^_]\{\\ast\})"
+_ARG = _LETTER + r"(?:" + _MARK + r"|[\^_]\{[0-9ijkmn]\})?"
+_COMPACT = re.compile(_LETTER + "(?:" + _MARK + r"|\(" + _ARG + "(?:," + _ARG + r")?\))[.,]?")
+_PAIR = re.compile(r"\(" + _ARG + "," + _ARG + r"\)[.,]?")
+
+
 def decode(logits, *, fragment=False):
     ids, peaks = _line.collapse(logits)
     tokens = [SYMBOLS[i] for i in ids]
-    if not peaks or min(peaks) < .55 or not valid(tokens):
-        return None
-    return sci.latex(tokens), float(min(peaks))
+    return sci.latex(tokens), float(min(peaks, default=0)), valid(tokens)
 
 
 def clean_edges(image):
@@ -84,31 +93,101 @@ def clean_edges(image):
     return image.crop((0, int(top), w, h-int(bottom)))
 
 
-def views(image):
-    image = clean_edges(image)
-    return [pixels for h in (20, 22, 24, 26, 28) if (pixels := sci.prepare(image, h)) is not None]
+def prepare_expression(image):
+    # Keep an owned copy for splitting pairs after the source file is closed.
+    gray = clean_edges(image.convert("L"))
+    views = [pixels for h in (20, 22, 24, 26, 28) if (pixels := sci.prepare(gray, h)) is not None]
+    return (gray, views) if views else None
+
+
+def consensus(answers):
+    """Keep operator readings first and require three strong votes for compact notation."""
+    votes = defaultdict(list)
+    compact = defaultdict(list)
+    for text, confidence, structured in answers:
+        if structured and confidence >= .55:
+            votes[text].append(confidence)
+        elif confidence >= .80 and (_COMPACT.fullmatch(text) or _PAIR.fullmatch(text)):
+            compact[text].append(confidence)
+    accepted = [(text, sorted(scores, reverse=True)[1])
+                for text, scores in votes.items()
+                if len(scores) >= 2 and max(scores) >= .80]
+    if accepted:
+        return accepted[0] if len(accepted) == 1 else None
+    for text, scores in compact.items():
+        if len(scores) >= 3 and max(scores) >= .90:
+            return text, sorted(scores, reverse=True)[2]
+    return None
+
+
+def pair_crops(image, answers):
+    """Use the line model for punctuation and isolated ink for the two scripts."""
+    endings = [s for s in ("", ",", ".")
+               if sum(t.startswith("(") and t.endswith(")" + s) and t.count(",") == 1 + (s == ",")
+                      for t, _, _ in answers) >= 3]
+    if not endings:
+        return None
+    suffix = endings[0]
+    ink = np.asarray(ImageOps.autocontrast(image)) < 190
+    runs = np.flatnonzero(np.diff(np.r_[False, ink.any(axis=0), False])).reshape(-1, 2)
+    if suffix:
+        runs = runs[:-1]
+    if not 5 <= len(runs) <= 7:
+        return None
+    occupied = np.flatnonzero(ink.any(axis=1))
+    ink = ink[occupied[0]:occupied[-1]+1]
+    h = len(ink)
+
+    # Require two tall delimiters and a single low, detached separator.
+    def rows(run):
+        return np.flatnonzero(ink[:, run[0]:run[1]].any(axis=1))
+
+    for edge in (runs[0], runs[-1]):
+        ys = rows(edge)
+        if ys[-1]-ys[0] < .65*h or edge[1]-edge[0] > .35*h:
+            return None
+    separators = [i for i in range(2, len(runs)-2)
+                  if rows(runs[i])[0] > .52*h and runs[i, 1]-runs[i, 0] < .20*h]
+    if len(separators) != 1:
+        return None
+    i = separators[0]
+    # The script model cannot represent accents. A detached upper band
+    # over either operand can be a tilde, which it would silently drop.
+    for left, right in ((1, i-1), (i+1, len(runs)-2)):
+        ys = rows((runs[left, 0], runs[right, 1]))
+        if (np.diff(ys) > 1).any():
+            return None
+    halves = [image.crop((int(a), 0, int(b), image.height))
+              for a, b in ((runs[1, 0], runs[i-1, 1]), (runs[i+1, 0], runs[-2, 1]))]
+    try:
+        return [_engine.prepare(im) for im in halves], suffix
+    except ValueError:
+        return None
 
 
 class ExpressionReader:
-    def __init__(self, path):
+    def __init__(self, path, script=None):
         self.model = _line.LineReader(path, symbols=SYMBOLS)
+        self.script = script
+        self.script_path = path.with_name("inline-book-paired.onnx")
 
     def read(self, groups):
-        # A weak glyph can turn an arrow into a minus sign. Require agreement
-        # across normalizations and score the weakest token in each reading.
         results = []
-        answers = iter(self.model.read([v for group in groups for v in group], decoder=decode))
-        for group in groups:
-            votes = defaultdict(list)
-            for _ in group:
-                answer = next(answers)
-                if answer:
-                    text, confidence = answer
-                    votes[text].append(confidence)
-            accepted = [(text, sorted(scores, reverse=True)[1])
-                        for text, scores in votes.items()
-                        if len(scores) >= 2 and max(scores) >= .80]
-            results.append(accepted[0] if len(accepted) == 1 else None)
+        answers = iter(self.model.read([v for _, group in groups for v in group], decoder=decode))
+        for image, group in groups:
+            candidates = [next(answers) for _ in group]
+            answer = consensus(candidates)
+            if not answer and (pair := pair_crops(image, candidates)):
+                pixels, suffix = pair
+                if self.script is None:
+                    self.script = _engine.Reader(self.script_path)
+                parts = self.script.read(pixels)
+                best = [p["readings"][0] for p in parts if p["math"] >= .95 and p["readings"]]
+                if len(best) == 2 and all(r["confidence"] >= .90 and
+                                          _engine.PAIR_TEXT.fullmatch(r["text"]) for r in best):
+                    answer = ("(" + ",".join(r["text"] for r in best) + ")" + suffix,
+                              min(r["confidence"] for r in best))
+            results.append(answer)
         return results
 
 
@@ -117,24 +196,27 @@ def prepare_inline(image):
         compact = _engine.prepare(image)
     except ValueError:
         return None
-    # Short bases and their indices retain the calibrated script reader.
     columns = np.flatnonzero((compact[0] > .25).any(axis=0))
     extended = len(columns) and columns[-1] - columns[0] >= 48
-    return compact, views(image) if extended else []
+    return compact, prepare_expression(image), extended
 
 
 class InlineReader:
     def __init__(self, models):
         self.script = _engine.Reader(models / "inline-book-paired.onnx")
-        self.expression = ExpressionReader(models / "expression.onnx")
+        self.expression = ExpressionReader(models / "expression.onnx", self.script)
 
     def read(self, batch):
-        scripts = self.script.read([pixels for pixels, _ in batch])
-        candidates = [images if result["math"] >= _engine.MATH_THRESHOLD else []
-                      for (_, images), result in zip(batch, scripts, strict=True)]
-        for result, images, expression in zip(scripts, candidates, self.expression.read(candidates), strict=True):
+        scripts = self.script.read([pixels for pixels, _, _ in batch])
+        candidates = [images if images and result["math"] >= _engine.MATH_THRESHOLD else (None, [])
+                      for (_, images, _), result in zip(batch, scripts, strict=True)]
+        expressions = self.expression.read(candidates)
+        for result, (_, _, extended), expression in zip(scripts, batch, expressions, strict=True):
+            # The script model retains ordinary short powers and indices.
+            if not extended and expression and not _COMPACT.fullmatch(expression[0]):
+                continue
             if not expression:
-                if images and result["readings"]:
+                if extended and result["readings"]:
                     top = result["readings"][0]
                     text = top["text"]
                     # Never replace a long span with a low-confidence fragment.

@@ -42,7 +42,7 @@ fastimr --mode line tests/data/line-7.png tests/data/line-8.png
 | --- | --- | --- |
 | `inline` (default) | Short scripts and longer expressions in text | Ranked readings and a math score |
 | `script` | Original 0.5.0 reader for a base with a subscript or superscript | Ranked readings and a math score |
-| `expression` | A known formula with a relation, product or indexed operator | One LaTeX reading and a confidence score |
+| `expression` | Relations, products, indexed operators, primes, stars, simple function calls and ordered pairs | One LaTeX reading and a confidence score |
 | `line` | One printed equation or expression containing an operator | A single LaTeX reading and a confidence score |
 | `scientific` | One line with scientific or set notation, including selected multi-character scripts | A single LaTeX reading and a confidence score |
 | `display` | Fractions, roots, sums, integrals and bracketed matrices | One expression, including `pmatrix` or `bmatrix` for a grid |
@@ -53,6 +53,11 @@ For longer crops the expression reader can replace a script prediction
 when at least two image sizes agree and the symbols pass syntax and score
 checks. For a known expression, `Reader("expression")` bypasses the math
 check and accepts wider inputs. Keep surrounding prose out of these crops.
+
+For a single prime, a star or a simple function call, three strong readings
+must agree. For pairs such as `(X_{1},Y_{2})`, the reader can use the two
+scripts separately when the parentheses and comma are clear. A single
+base with a numeric index still belongs in script or inline mode.
 
 Reuse a reader for multiple images. All modes
 accept file paths or Pillow images, including dark ink on a transparent background.

@@ -31,6 +31,32 @@ class ExpressionTests(unittest.TestCase):
                     self.assertIsNotNone(answer)
                     self.assertEqual(answer.latex, expected)
 
+    def test_compact_notation(self):
+        expected = ["F'", r"L^{\ast}", "E(L)", r"S(\alpha,\beta)",
+                    "(A_{1},s_{1})", "(S^{3},K_{1})", "(S^{3},K_{2}),"]
+        paths = [DATA / f"compact-{i}.png" for i in range(1, len(expected)+1)]
+        for reader in (self.expression, self.inline):
+            self.assertEqual([x.latex if x else None for x in reader.recognize_many(paths)], expected)
+
+    def test_pair_split_preserves_accents(self):
+        image = Image.new("L", (84, 48), 255)
+        pen = ImageDraw.Draw(image)
+        for rect in [(0, 3, 5, 46), (9, 12, 31, 40), (36, 32, 40, 45),
+                     (45, 12, 71, 40), (79, 3, 83, 46)]:
+            pen.rectangle(rect, fill=0)
+        votes = [("(A,B)", .45, False)] * 3
+        self.assertIsNotNone(expr.pair_crops(image, votes))
+        pen.line((14, 4, 25, 4), fill=0, width=2)
+        self.assertIsNone(expr.pair_crops(image, votes))
+
+    def test_compact_votes(self):
+        strong = ("X'", .97, False)
+        self.assertIsNone(expr.consensus([strong, strong, ("X'", .60, False)]))
+        self.assertEqual(expr.consensus([strong]*3), ("X'", .97))
+        for text in ("He'", "word(x)", "A(x,)", "(x,y", "x_{2}", "y''"):
+            self.assertIsNone(expr.consensus([(text, .99, False)]*5))
+        self.assertEqual(expr.consensus([strong]*3 + [("x=y", .95, True)]*2), ("x=y", .95))
+
     def test_no_dropped_tokens_or_broken_delimiters(self):
         self.assertEqual(len(expr.SYMBOLS), len(expr.INDEX))
         self.assertFalse(expr.valid([]))
