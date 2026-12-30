@@ -526,3 +526,93 @@ detached integral tip. Direct line recognition reached 132/300 on GTDB
 chains, 59/120 on LaTeX-OCR chains and 100/100 on clean wide algebra.
 Token error on GTDB fell from 14.33% to 3.40%, largely because rejections
 fell from 38 to two. Wrong full-line readings increased from 133 to 166.
+
+## Whole-image 2D reader
+
+### Architecture and local base export
+
+The starting point is OpenDataLab's [UniMERNet small 2503](https://huggingface.co/opendatalab/PDF-Extract-Kit-1.0/tree/7f74df574f36014d56f800bae3f98852a2dbf896/models/MFR/unimernet_hf_small_2503)
+and the [MinerU reference implementation](https://github.com/opendatalab/MinerU/tree/fbb1257/mineru/model/mfr/unimernet/unimernet_hf).
+Keep the original checkpoint, tokenizer and reference code together with
+their respective licenses. Only the newly fitted FastIMR block is bundled.
+
+The pretrained vision transformer consumes a centered 192 × 672 grayscale
+image with black padding. Each of its 126 spatial positions has 768 channels.
+FastIMR reshapes them to a 6 × 21 grid, normalizes each position and reduces
+the channels to 32. A 3 × 3 convolution exchanges features with neighboring
+rows and columns. A zero-initialized projection adds the result back to the
+original grid. The decoder attends to the entire adapted grid at every step.
+There is no region parser, CTC alignment or per-fragment recognition in this
+mode.
+
+The base export creates a static vision graph, a cross-attention projection
+graph and an incremental decoder. It caches the eight layers of visual keys
+and values once per crop. At each step the decoder also reuses previous
+text keys and values. The exporter checks the vision grid, projections and
+next-token logits against the PyTorch checkpoint, starting from empty history.
+The decoder uses greedy selection with a limit of 256 tokens including EOS.
+Confidence is the geometric mean of the selected non-EOS token probabilities.
+It is not calibrated for whole-formula correctness.
+
+For export or training use a separate Python 3.12 environment. The local
+run used PyTorch 2.6.0 CPU, torchvision 0.21.0, transformers 4.57.3,
+NumPy 1.26.4, OpenCV, Pillow, safetensors, ftfy, loguru, ONNX 1.17.0 and
+ONNX Runtime 1.32.0. Use a trusted local MinerU checkout at the revision
+above. Set MINERU to its root and WEIGHTS to the directory containing the
+small 2503 checkpoint and tokenizer. The exporter checks their SHA-256
+digests. It needs no network access.
+
+~~~sh
+export PYTHONPATH="$PWD/src"
+export HF_HUB_OFFLINE=1
+export FASTIMR_SPATIAL_DIR="$HOME/.local/share/fastimr/spatial-v1"
+python training/export_spatial.py base "$MINERU" "$WEIGHTS" "$FASTIMR_SPATIAL_DIR"
+python -m unittest discover -s tests -p test_spatial.py
+~~~
+
+### Adapting the spatial block
+
+Set BOOKS to the local round2 directory from the YAGF UniMER crop study.
+Its development folder contains images, rules.jsonl and views.json with
+the train and development split assignments. The verified folder is only
+used by the benchmark. LAYOUTS points at the output of scan_layouts.py.
+For a different corpus, spatial_data.cache accepts an iterable of split,
+group, image path and LaTeX tuples. Supply train and dev tuples and reserve
+whole documents for independent testing.
+
+~~~sh
+out=build/spatial
+python training/spatial_data.py "$MINERU" "$WEIGHTS" "$LAYOUTS" "$BOOKS" "$out/cache"
+python training/train_spatial.py "$MINERU" "$WEIGHTS" "$out/cache" "$out/adapter.npz"
+python training/export_spatial.py adapter "$out/adapter.npz" src/fastimr/models/spatial.onnx
+python training/benchmark_spatial.py "$BOOKS/verified" "$out/verified.jsonl"
+~~~
+
+The fit used 24 reviewed crops, 24 UniMER examples and 56 scan composites.
+Validation used 8 reviewed crops, 8 UniMER examples and 14 composites.
+Only the residual block receives gradient updates. The loss is cross-entropy
+of the next token conditioned on the known prefix. Validation loss selected
+epoch two of three. Its teacher-forced token accuracy was 88.4%. This metric
+includes LaTeX spacing and does not predict whole-formula accuracy.
+
+### Old Scans Math development comparison
+
+The test contains 62 hand-cropped formulas on ten pages from five books.
+We excluded the verified crops from fitting and checkpoint selection.
+Decoding and formatting errors were inspected during development. The
+comparison uses KaTeX MathML with spacing nodes removed and final punctuation
+preserved. The earlier helper result excludes RapidLaTeXOCR.
+
+| Reader | Exact | Additional punctuation-only differences | Exact on 25 long formulas |
+| --- | ---: | ---: | ---: |
+| FastIMR display | 2 | 0 | 0 |
+| YAGF FastIMR sequence | 4 | 2 | 0 |
+| Archived UniMERNet small predictions | 13 | 15 | 4 |
+| FastIMR spatial | 22 | 12 | 7 |
+
+The remaining spatial results included 20 different expressions, four that
+failed KaTeX parsing and four abstentions. Long means at least 60 characters
+in the reference. The archived results use a separate inference and
+formatting pipeline. These comparisons cannot isolate the adapter's effect.
+Median spatial inference took about three seconds per formula on the local
+CPU with two ONNX threads. The test says nothing about page segmentation.

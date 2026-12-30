@@ -46,6 +46,7 @@ fastimr --mode line tests/data/line-7.png tests/data/line-8.png
 | `line` | One printed equation or expression containing an operator | A single LaTeX reading and a confidence score |
 | `scientific` | One line with scientific or set notation, including selected multi-character scripts | A single LaTeX reading and a confidence score |
 | `display` | Fractions, roots, sums, integrals and bracketed matrices | One expression, including `pmatrix` or `bmatrix` for a grid |
+| `spatial` (experimental) | Whole formula images, nested scripts, derivatives and complex layouts | Autoregressive LaTeX with a token confidence score |
 | `multiline` | Two to eight equations in one crop, with one equals sign per row | An `aligned` environment with one row per equation |
 
 `Reader()` and `fastimr image.png` check whether the crop contains math.
@@ -127,6 +128,41 @@ the multiline sample above produces the following LaTeX inside math mode.
 - **Multiline crops** need clear vertical gaps. The reader locates equals signs,
   separates rows, and uses line or display recognition for each. If a row
   fails, the whole block returns `None`. Confidence is the lowest row score.
+
+## Whole-image 2D reader
+
+The experimental spatial reader encodes a whole formula into a 6 × 21 grid.
+It can use vertical relationships while generating LaTeX, including fractions
+in exponents. It accepts a crop containing a single formula. It does not
+detect formula regions on a full page.
+
+Install the tokenizer with the spatial extra and [export the local base
+models](training/README.md#whole-image-2d-reader) once. The FastIMR package
+includes the small trained spatial layer. The base models occupy another
+778 MiB and stay outside the package. Inference runs on the CPU without a
+network, PyTorch or a separate service.
+
+~~~sh
+python -m pip install '.[spatial]'
+fastimr --mode spatial tests/data/display-3.png
+~~~
+
+~~~python
+from fastimr import Reader
+
+reader = Reader("spatial")
+result = reader.recognize("tests/data/display-3.png")
+if result:
+    print(result.latex)
+~~~
+
+The default base directory is ~/.local/share/fastimr/spatial-v1. Override
+it with FASTIMR_SPATIAL_DIR, the Python keyword spatial_dir or the CLI flag
+--spatial-dir. The reader processes one crop at a time and reuses the loaded
+models. A missing model raises an error. Empty crops, incomplete generations
+and unmatched groups return no reading. Check predictions against the scan.
+The token score can be high for an incorrect expression. Treat generated
+LaTeX as untrusted text.
 
 ## Reading scanned equations
 

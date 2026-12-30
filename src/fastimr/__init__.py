@@ -7,7 +7,7 @@ from typing import Iterable
 
 from PIL import Image
 
-from . import _display, _engine, _expression, _line, _multiline, _scientific
+from . import _display, _engine, _expression, _line, _multiline, _scientific, _spatial
 
 __all__ = ["Reader", "Reading", "Result"]
 Crop = str | PathLike[str] | Image.Image
@@ -39,6 +39,8 @@ def _prepare(crop: Crop, mode: str):
         return _expression.prepare_inline(crop)
     if mode == "expression":
         return _expression.prepare_expression(crop)
+    if mode == "spatial":
+        return _spatial.prepare(crop)
     if mode == "scientific":
         return _scientific.prepare(crop)
     if mode == "multiline":
@@ -54,9 +56,11 @@ def _prepare(crop: Crop, mode: str):
 
 
 class Reader:
-    """Load the bundled ONNX models once and reuse them across calls."""
+    """Load the selected ONNX models once and reuse them across calls."""
 
-    def __init__(self, mode: str = "inline"):
+    def __init__(self, mode: str = "inline", *, spatial_dir: str | PathLike[str] | None = None):
+        if spatial_dir is not None and mode != "spatial":
+            raise ValueError("spatial_dir requires mode='spatial'")
         models = Path(__file__).with_name("models")
         self._mode = mode
         if mode == "inline":
@@ -69,15 +73,18 @@ class Reader:
             self._reader = _line.EquationReader(models)
         elif mode == "display":
             self._reader = _display.DisplayReader(models / "fragments.onnx")
+        elif mode == "spatial":
+            self._reader = _spatial.SpatialReader(models, spatial_dir)
         elif mode == "scientific":
             self._reader = _scientific.ScientificReader(models / "scientific.onnx")
         elif mode == "multiline":
             self._reader = _multiline.MultilineReader(models)
         else:
-            raise ValueError("mode must be 'inline', 'script', 'expression', 'line', 'display', 'scientific' or 'multiline'")
+            raise ValueError("mode must be 'inline', 'script', 'expression', 'line', 'display', "
+                             "'spatial', 'scientific' or 'multiline'")
 
     def _result(self, output) -> Result | None:
-        if self._mode in ("line", "display", "scientific", "multiline", "expression"):
+        if self._mode in ("line", "display", "spatial", "scientific", "multiline", "expression"):
             if output is None:
                 return None
             latex, confidence = output

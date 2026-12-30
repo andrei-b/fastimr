@@ -11,6 +11,9 @@ license = {file = "LICENSE"}
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.23", "Pillow>=10.1", "onnxruntime>=1.17"]
 
+[project.optional-dependencies]
+spatial = ["tokenizers>=0.21"]
+
 [project.urls]
 Repository = "https://github.com/andrei-b/fastimr"
 
