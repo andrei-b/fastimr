@@ -40,7 +40,7 @@ def _prepare(crop: Crop, mode: str):
     if mode == "expression":
         return _expression.prepare_expression(crop)
     if mode == "spatial":
-        return _spatial.prepare(crop)
+        return crop.convert("L")
     if mode == "scientific":
         return _scientific.prepare(crop)
     if mode == "multiline":
@@ -58,7 +58,10 @@ def _prepare(crop: Crop, mode: str):
 class Reader:
     """Load the selected ONNX models once and reuse them across calls."""
 
-    def __init__(self, mode: str = "inline", *, spatial_dir: str | PathLike[str] | None = None):
+    def __init__(self, mode: str = "inline", *, spatial_dir: str | PathLike[str] | None = None,
+                 single_pass: bool = False):
+        if single_pass and mode != "spatial":
+            raise ValueError("single_pass requires mode='spatial'")
         if spatial_dir is not None and mode != "spatial":
             raise ValueError("spatial_dir requires mode='spatial'")
         models = Path(__file__).with_name("models")
@@ -74,7 +77,7 @@ class Reader:
         elif mode == "display":
             self._reader = _display.DisplayReader(models / "fragments.onnx")
         elif mode == "spatial":
-            self._reader = _spatial.SpatialReader(models, spatial_dir)
+            self._reader = _spatial.SpatialReader(models, spatial_dir, single_pass=single_pass)
         elif mode == "scientific":
             self._reader = _scientific.ScientificReader(models / "scientific.onnx")
         elif mode == "multiline":

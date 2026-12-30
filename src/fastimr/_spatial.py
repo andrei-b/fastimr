@@ -1,4 +1,4 @@
-"""Whole-crop 2D image-to-LaTeX recognition with a cached autoregressive decoder."""
+"""Windowed 2D image-to-LaTeX recognition with a cached autoregressive decoder."""
 import math
 import os
 from pathlib import Path
@@ -79,7 +79,11 @@ def session(path):
 
 
 class SpatialReader:
-    def __init__(self, models, directory=None):
+    def __init__(self, models, directory=None, *, single_pass=False):
+        self.models = models
+        self.single_pass = single_pass
+        self.display = None
+        self.cells = None
         root = Path(directory or os.environ.get("FASTIMR_SPATIAL_DIR") or
                     Path.home() / ".local/share/fastimr/spatial-v1").expanduser()
         for name in ("vision.onnx", "memory.onnx", "decoder.onnx", "tokenizer.json"):
@@ -123,10 +127,36 @@ class SpatialReader:
             tokens.append(token)
         return None
 
+    def recognize(self, crop):
+        image = prepare(crop)
+        if image is None:
+            return None
+        grid, = self.vision.run(None, {"image": image})
+        adapted, = self.adapter.run(None, {"grid": grid})
+        return self.decode(adapted)
+
+    def matrix_models(self):
+        from . import _engine, _line
+
+        if self.cells is None:
+            self.cells = (_line.LineReader(self.models / "cells.onnx"),
+                          _engine.Reader(self.models / "inline-book-paired.onnx"))
+        return self.cells
+
+    def structured(self, crop):
+        from . import _display
+
+        layout = _display.prepare(crop)
+        if not layout:
+            return None
+        if self.display is None:
+            self.display = _display.DisplayReader(self.models / "fragments.onnx")
+        return self.display.read([layout])[0]
+
     def read(self, images):
-        results = []
-        for image in images:
-            grid, = self.vision.run(None, {"image": image})
-            adapted, = self.adapter.run(None, {"grid": grid})
-            results.append(self.decode(adapted))
-        return results
+        if self.single_pass:
+            return [self.recognize(image) for image in images]
+        from ._regions import recursive
+
+        return [recursive(image, self.recognize, self.matrix_models, complete, self.structured)
+                for image in images]

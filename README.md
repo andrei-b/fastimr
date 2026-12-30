@@ -46,7 +46,7 @@ fastimr --mode line tests/data/line-7.png tests/data/line-8.png
 | `line` | One printed equation or expression containing an operator | A single LaTeX reading and a confidence score |
 | `scientific` | One line with scientific or set notation, including selected multi-character scripts | A single LaTeX reading and a confidence score |
 | `display` | Fractions, roots, sums, integrals and bracketed matrices | One expression, including `pmatrix` or `bmatrix` for a grid |
-| `spatial` (experimental) | Whole formula images, nested scripts, derivatives and complex layouts | Autoregressive LaTeX with a token confidence score |
+| `spatial` (experimental) | Whole formula images, nested scripts, derivatives and complex layouts | LaTeX with a confidence score |
 | `multiline` | Two to eight equations in one crop, with one equals sign per row | An `aligned` environment with one row per equation |
 
 `Reader()` and `fastimr image.png` check whether the crop contains math.
@@ -136,10 +136,18 @@ the multiline sample above produces the following LaTeX inside math mode.
 
 ## Whole-image 2D reader
 
-The experimental spatial reader encodes a whole formula into a 6 × 21 grid.
-It can use vertical relationships while generating LaTeX, including fractions
-in exponents. It accepts a crop containing a single formula. It does not
-detect formula regions on a full page.
+The experimental spatial reader accepts one cropped formula. It can
+read the whole image and revisit smaller regions if a fraction is missing
+or a reading is uncertain. On very wide equations it can start with
+separate terms. It uses visible operators and fraction bars to keep
+scripts with their bases, and can read a determinant one cell at a time.
+If a required part fails, the whole-image prediction remains available.
+It does not locate formulas on a page.
+
+The recursive reader matched 27 of 62 verified book crops, up from 22 for
+a single pass. Difficult scans can take longer. On a reconstructed formula
+the confidence reflects the weakest accepted part. See the [benchmark
+and limitations](training/README.md#regression-results-for-recursive-windows).
 
 Install the tokenizer with the spatial extra and [export the local base
 models](training/README.md#whole-image-2d-reader) once. The FastIMR package
@@ -160,6 +168,10 @@ result = reader.recognize("tests/data/display-3.png")
 if result:
     print(result.latex)
 ~~~
+
+To compare against the original whole-crop decoder, use
+`Reader("spatial", single_pass=True)` or `fastimr --mode spatial --single-pass image.png`.
+The inline and display modes are unchanged.
 
 The default base directory is ~/.local/share/fastimr/spatial-v1. Override
 it with FASTIMR_SPATIAL_DIR, the Python keyword spatial_dir or the CLI flag

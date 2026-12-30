@@ -615,8 +615,9 @@ FastIMR reshapes them to a 6 × 21 grid, normalizes each position and reduces
 the channels to 32. A 3 × 3 convolution exchanges features with neighboring
 rows and columns. A zero-initialized projection adds the result back to the
 original grid. The decoder attends to the entire adapted grid at every step.
-There is no region parser, CTC alignment or per-fragment recognition in this
-mode.
+This describes one window. The single-pass option uses one window for
+the entire image. Recursive mode can run the same decoder on smaller
+regions and use the existing fragment models.
 
 The base export creates a static vision graph, a cross-attention projection
 graph and an incremental decoder. It caches the eight layers of visual keys
@@ -681,11 +682,79 @@ preserved. The earlier helper result excludes RapidLaTeXOCR.
 | FastIMR display | 2 | 0 | 0 |
 | YAGF FastIMR sequence | 4 | 2 | 0 |
 | Archived UniMERNet small predictions | 13 | 15 | 4 |
-| FastIMR spatial | 22 | 12 | 7 |
+| FastIMR spatial, single pass | 22 | 12 | 7 |
 
-The remaining spatial results included 20 different expressions, four that
+The remaining single-pass results included 20 different expressions, four that
 failed KaTeX parsing and four abstentions. Long means at least 60 characters
 in the reference. The archived results use a separate inference and
 formatting pipeline. These comparisons cannot isolate the adapter's effect.
 Median spatial inference took about three seconds per formula on the local
 CPU with two ONNX threads. The test says nothing about page segmentation.
+
+### Recursive spatial recognition
+
+The current spatial reader keeps the grayscale input until recognition
+finishes. It looks for full-height whitespace around baseline operators,
+horizontal rules with ink on both sides, and pairs of vertical rules
+around fully occupied cell grids. Adjacent fraction rules must remain
+separate even when they lie on the same scan line. The reader chooses
+a split near the middle and works down the resulting expression tree.
+Every new crop comes from the source pixels. The vision grid and the
+per-window token limit stay the same.
+
+For a separable crop wider than twelve times its height, the reader
+starts with the children. Otherwise it checks a global prediction for
+missing structure or low confidence before retrying. It can reuse
+the geometry and CTC display reader for clear isolated terms. Bypassing
+the spatial decoder on a term requires a score of at least 0.99. Retrying
+an uncertain output with a compatible layout requires at least 0.97. A tall
+curved mark in front of a fraction can trigger a local check for a
+dropped integral. This check can restore the integral alone and leaves
+the transcription of its operands intact.
+
+Determinants can contain 2–6 rows and 2–6 columns. The reader checks
+the dimensions of an array prediction or reads the individual cells.
+It checks separated digits independently because repeated digits can
+collapse in a sequence model. A failed cell invalidates the entire
+reconstruction. The reader limits work to four split levels, ten extra
+spatial calls, and at most 48 cells per image. A failed reconstruction
+falls back to the whole crop. Confidence on a combined result is the
+lowest accepted child score. Scores from different models are not
+calibrated against one another.
+
+### Regression results for recursive windows
+
+| Input | Whole crop exact | Recursive exact |
+| --- | ---: | ---: |
+| Old Scans Math, 62 verified formulas | 22 | 27 |
+| Long subset of those scans, 25 formulas | 7 | 11 |
+| First 40 reconstructed GTDB test layouts | 33 | 36 |
+| 10 wide chains of reconstructed test layouts | 1 | 6 |
+
+The comparisons use the same rendered MathML criterion as above. The
+five additional book matches include an omitted integral, an equation
+with nested fractions, and three determinant examples. Twelve results
+still differ only by punctuation. We inspected the scans while developing
+the rules. The two constructed tests share source articles and measure
+transcription only. The generated equations need not be mathematically
+true. The counts are development results and should be checked on more
+books before estimating general accuracy. No weights changed. On the ten
+wide examples we also tried a 0.97 threshold for bypassing spatial decoding.
+It matched six, but missed one previously correct expression. The 0.99
+setting preserved all previous exact readings across the three sets.
+The timing of the benchmark runs varied with other CPU work.
+
+Use a new output directory for each run. The chain generator reserves
+the first 40 test layouts for short examples. It joins later roots and
+fractions with equals signs until the crop exceeds a 12 to 1 aspect ratio.
+Each output record includes the original source filenames. The benchmark
+writes predictions and elapsed times for separate MathML scoring.
+
+~~~sh
+out=build/recursive-spatial
+python training/spatial_chains.py "$LAYOUTS/test" "$out/chains"
+python training/benchmark_spatial.py "$out/chains" "$out/chains-before.jsonl" --single-pass
+python training/benchmark_spatial.py "$out/chains" "$out/chains-after.jsonl"
+python training/benchmark_spatial.py "$BOOKS/verified" "$out/books-before.jsonl" --single-pass
+python training/benchmark_spatial.py "$BOOKS/verified" "$out/books-after.jsonl"
+~~~

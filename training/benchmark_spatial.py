@@ -30,5 +30,7 @@ if __name__ == "__main__":
     parser.add_argument("verified", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--spatial-dir", type=Path)
+    parser.add_argument("--single-pass", action="store_true", help="compare with the whole-crop decoder")
     args = parser.parse_args()
-    evaluate(Reader("spatial", spatial_dir=args.spatial_dir), args.verified, args.output)
+    reader = Reader("spatial", spatial_dir=args.spatial_dir, single_pass=args.single_pass)
+    evaluate(reader, args.verified, args.output)
