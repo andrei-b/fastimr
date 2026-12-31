@@ -124,6 +124,13 @@ interior operator, balanced parentheses and a complete final operand.
 The wide decoder also trains on short expressions cut from scanned journal
 pages and combined into longer lines. See the [scan training results](training/README.md#long-formulas-assembled-from-scans).
 
+A small CPU model checks printed operators such as `⊕`, `⊗`, `∩`, `∈` and
+`≠` in chains and between stacked structures. It also checks compact
+expressions such as `pm+q\ell` and `g(L_{1}\sharp L_{2})`. The reader needs
+clear gaps on both sides of each operator to split a chain. Touching
+symbols and ambiguous operands can still spoil the whole reading.
+See the [special symbol evaluation](training/README.md#special-symbols-in-composite-formulas).
+
 Pass the complete horizontal crop, including both ends. The reader can use
 up to 3,072 pixels of normalized width. It keeps short equations on the
 original model and loads a separate wide algebra decoder on demand.

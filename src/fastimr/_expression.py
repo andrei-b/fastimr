@@ -204,6 +204,9 @@ def _group_crop(image, candidates):
 
 class ExpressionReader:
     def __init__(self, path, script=None):
+        from ._special import SpecialReader
+
+        self.special = SpecialReader(path.parent)
         self.model = _line.LineReader(path, symbols=SYMBOLS)
         self.scan_path = path.with_name("inline-scan.onnx")
         self.scan = None
@@ -298,7 +301,7 @@ class ExpressionReader:
                         if any(r["confidence"] >= .95 and r["text"].replace(" ", "") != token
                                for r, token in zip(best, operands, strict=True)):
                             answer = None
-            results.append(answer)
+            results.append(self.special.read(image, answer))
         if retry:
             missing = (i for i, answer in enumerate(results) if answer is None)
             for i, answer in self.retry_scans(groups, missing):

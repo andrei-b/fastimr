@@ -1,0 +1,22 @@
+% pdflatex special.tex && pdftoppm -r 216 -gray -png special.pdf special
+\documentclass[10pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[paperwidth=92mm,paperheight=24mm,margin=2mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$\displaystyle #1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{pm+q\ell}
+\sample{g(L_1\sharp L_2)=g(L_1)+g(L_2)}
+\sample{\sigma(L_1\sharp L_2)=\sigma(L_1)+\sigma(L_2)}
+\sample{\frac{x}{y}\otimes\frac{a}{b}\in\frac{p}{q}}
+\sample{\frac{a}{2}\oplus\frac{b}{3}\neq\frac{c}{4}}
+\sample{A\cap B\subset C\cup D}
+\sample{a\otimes b\oplus c\in X}
+\sample{\sqrt{x}\cap\sqrt{y}\subseteq\sqrt{A}}
+\sample{\frac{1}{2}\leq\frac{3}{4}}
+\sample{\frac{A}{B}\longrightarrow\frac{C}{D}}
+\sample{\sum_{i=1}^{n}\frac{a_i}{x}\otimes\int_0^1\frac{x}{y}}
+\sample{\frac{1}{2}\times\frac{2}{3}\pm\frac{3}{4}}
+\sample{\partial X \subset Y}
+\sample{a \pm b}
+\end{document}

@@ -149,7 +149,7 @@ def page_pieces(image, scan, lines):
             yield Piece(ink, text, axis, key)
 
 
-def extract(root, target):
+def extract(root, target, *, decode=character, crops=page_pieces):
     scans = json.loads((root / "registration.json").read_text())
     target.mkdir(parents=True, exist_ok=True)
     by_article = defaultdict(list)
@@ -164,7 +164,7 @@ def extract(root, target):
                 raise ValueError(f"Unexpected article ID {article}")
             if len({s["split"] for s in records}) != 1:
                 raise ValueError(f"Overlapping article {article}")
-            annotations = pages(archive, article)
+            annotations = pages(archive, article, decode)
             with TemporaryDirectory() as tmp:
                 subprocess.run(["pdfimages", "-f", "2", str(root / (article + ".pdf")),
                                 str(Path(tmp) / "page")], check=True)
@@ -172,7 +172,7 @@ def extract(root, target):
                     number = scan["page"]
                     path = Path(tmp) / f"page-{number-1:03}.pbm"
                     with Image.open(path) as image:
-                        for piece in page_pieces(image, scan, annotations[scan["sheet"]]):
+                        for piece in crops(image, scan, annotations[scan["sheet"]]):
                             digest = hashlib.sha256(piece.image.tobytes()).hexdigest()
                             if digest in hashes:
                                 continue

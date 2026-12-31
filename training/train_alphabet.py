@@ -74,13 +74,17 @@ def train(root, output):
             pixels = distort(rng.choice(images), rng)
             if pixels is not None:
                 samples.append((pixels, index))
+    fit(samples, LABELS, output)
+
+
+def fit(samples, labels, output):
     x = torch.from_numpy(np.stack([p for p, _ in samples]))[:, None]
     y = torch.tensor([label for _, label in samples])
     print("Glyphs", len(x), "classes", y.unique().numel(), flush=True)
     layers = []
     for a, b in [(1, 16), (16, 32), (32, 48)]:
         layers.extend([nn.Conv2d(a, b, 3, padding=1), nn.BatchNorm2d(b), nn.ReLU(), nn.MaxPool2d(2)])
-    model = nn.Sequential(*layers, nn.Flatten(), nn.Dropout(.15), nn.Linear(432, len(LABELS)))
+    model = nn.Sequential(*layers, nn.Flatten(), nn.Dropout(.15), nn.Linear(432, len(labels)))
     optimizer = torch.optim.AdamW(model.parameters(), lr=.004)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, 16)
     for epoch in range(16):
@@ -99,7 +103,7 @@ def train(root, output):
     torch.onnx.export(model, x[:1], output, input_names=["ink"], output_names=["scores"],
                       dynamic_axes={"ink": {0: "batch"}, "scores": {0: "batch"}}, opset_version=17)
     net = onnx.load(output)
-    onnx.helper.set_model_props(net, {"labels": " ".join(LABELS)})
+    onnx.helper.set_model_props(net, {"labels": " ".join(labels)})
     onnx.checker.check_model(net)
     onnx.save(net, output)
 

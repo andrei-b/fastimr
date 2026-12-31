@@ -176,6 +176,9 @@ class EquationReader:
     """Keep the original weights for short equations and load the wide model on demand."""
 
     def __init__(self, models):
+        from ._special import SpecialReader
+
+        self.special = SpecialReader(models)
         self.short = LineReader(models / "line.onnx")
         self.wide_path = models / "wide.onnx"
         self.wide = None
@@ -202,4 +205,4 @@ class EquationReader:
                 answers = self.short.read([images[i] for i in indices])
             for i, answer in zip(indices, answers, strict=True):
                 results[i] = answer
-        return results
+        return [self.special.read(crop.ink, answer) for crop, answer in zip(crops, results, strict=True)]

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image, ImageOps
 
-from . import _line, _selector
+from . import _line, _selector, _special
 
 
 @dataclass
@@ -185,6 +185,11 @@ def connector(marks):
             return "-"
         if .8 < m.w/m.h < 1.2 and any(b-a == m.w and abs(y-m.top-.5*m.h) < .15*m.h
                                      for a, b, y in m.runs):
+            # A circled plus also has a full horizontal stroke. Its outer
+            # arcs must remain in the image for the symbol classifier.
+            if any((a < m.left+.22*m.w or b > m.right-.22*m.w)
+                   and abs(y-m.top-.5*m.h) > .22*m.h for a, b, y in m.runs):
+                return None
             return "+"
     return None
 
@@ -347,6 +352,7 @@ def assemble(layout, readings):
 class DisplayReader:
     def __init__(self, path):
         self.model = _line.LineReader(path)
+        self.special = _special.SpecialReader(path.parent)
         self.adapted_path = path.with_name("adapted.onnx")
         self.adapted = None
         self.selector = _selector.Selector(path.with_name("display-selector.json"))
@@ -360,6 +366,33 @@ class DisplayReader:
             self.adapted = _line.LineReader(self.adapted_path)
         groups = _selector.candidates(self.model, crops, self.adapted)
         return [(self.selector.choose(group, fragment=True), group[0] is None) for group in groups]
+
+    def _connectors(self, tokens, entries):
+        # Only a complete gap between two structures is a free-standing
+        # operator. Never reinterpret a limit, radicand or matrix cell.
+        positions, images, operands = [], [], []
+        j = 0
+        for i, t in enumerate(tokens):
+            if isinstance(t, str):
+                continue
+            if (0 < i < len(tokens)-1 and tokens[i-1] == "}"
+                    and tokens[i+1] in (r"\frac", r"\sqrt", r"\sum", r"\int")
+                    and min(t.ink.size) >= 5):
+                positions.append(j)
+                images.append(255 - np.asarray(t.ink))
+            else:
+                operands.append((j, t.ink))
+            j += 1
+        confirmed = False
+        for k, (char, score) in zip(positions, self.special.operators(images), strict=True):
+            if score >= .92 and (char in _special.BINARY or char in _special.RELATION):
+                entries[k] = ((_special.tex(char), score), False)
+                confirmed = True
+        if confirmed:
+            refined = self.special.refine([im for _, im in operands], [entries[k][0] for k, _ in operands])
+            for (k, _), answer in zip(operands, refined, strict=True):
+                if answer != entries[k][0]:
+                    entries[k] = answer, False
 
     def read(self, layouts):
         # A matrix can have dozens of fragments. Keep batches bounded, and
@@ -380,6 +413,8 @@ class DisplayReader:
             for i in indices:
                 tokens = layouts[i].tokens
                 entries = [next(readings) for t in tokens if not isinstance(t, str)]
+                if not matrix:
+                    self._connectors(tokens, entries)
                 result = assemble(tokens, iter(value for value, _ in entries))
                 # When a rejected fragment is recovered, require confidence
                 # across the entire layout before displacing a fallback OCR.

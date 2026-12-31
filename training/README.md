@@ -852,3 +852,56 @@ The boundary check pairs 108 two-letter subscripts with 108 expressions
 in which the last letter is on the baseline. This diagnostic was used to
 tune placement. A false merge means that the entire output matches the
 two-letter form when the image shows a separate baseline letter.
+
+## Special symbols in composite formulas
+
+The generator combines registered GTDB terms with individual scanned
+operators. It varies spacing, resolution, blur and noise. The training,
+development and test splits use three, one and two articles respectively.
+Each image has a LaTeX target, operator boxes and source IDs in
+`layouts.json`. These are transcription exercises and may be mathematically
+false. Where the source collection lacks a large glyph, the layout builder
+uses a TeX glyph and records its origin. Test radicals and integral signs
+use this fallback. All the intervening operators come from scans.
+
+Use the registered GTDB archive and the pieces and operators from
+`scan_chains.py` and `scan_layouts.py` above. Extraction uses OpenCV and
+Poppler. Training uses the MathJax OpenType fonts and PyTorch.
+
+```sh
+export PYTHONPATH="$PWD/src"
+terms=build/chains/pieces
+signs=build/special/signs
+equations=build/special/equations
+python training/special_scans.py "$GTDB" "$signs"
+python training/complex_scans.py "$terms" build/layouts/operators "$signs" "$equations"
+python training/train_special.py "$terms" "$signs" "$equations"
+python training/benchmark_special.py "$equations/test" --signs "$signs" --save build/special/test.json
+```
+
+The generator produced 1,800 training, 180 development and 360 test
+formulas. Training sampled the 7,180 marked operators in the training
+formulas alongside single scanned glyphs, multi-character negatives and
+rendered controls. The 159-class CNN trained for 16 epochs on 22,608
+augmented examples. Training replaces `src/fastimr/models/special.onnx`.
+The sequence and layout models retain their previous weights.
+
+With known crop boundaries, the classifier read 1,101 of 1,111 isolated
+test glyphs correctly. The full evaluation gives the reader only the image.
+The operator column requires every special binary and relation symbol in
+order. Exact matches require the entire LaTeX token sequence, ignoring
+whitespace between tokens. Rejections count as misses in both columns.
+
+| Test family | Images | Correct operator sequence | Exact formula | Rejected |
+|---|---:|---:|---:|---:|
+| Chains with 6–10 terms | 120 | 94 | 53 | 5 |
+| Fractions and roots | 120 | 80 | 48 | 34 |
+| Sums and integrals | 120 | 62 | 29 | 58 |
+| Total | 360 | 236 | 130 | 97 |
+
+The previous reader (`7b25f8b`) matched zero full formulas and zero
+complete special-operator sequences in this targeted test. The older
+benchmarks held steady at 132/300 scanned chains, 59/120 rendered chains
+and 462/700 scanned layouts. These results measure recombined fragments.
+Accuracy on complete book pages also depends on locating the formula,
+retaining both ends and separating touching glyphs.
