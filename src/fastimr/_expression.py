@@ -391,6 +391,14 @@ class InlineReader:
             scripts[i]["readings"] = [{"text": text, "confidence": confidence}]
         for item, result in zip(batch, scripts, strict=True):
             readings = result["readings"]
+            if result["math"] >= _engine.MATH_THRESHOLD:
+                current = readings[0]["text"] if readings else ""
+                recovered = self.verifier.recover(item.expression[0], current)
+                if recovered and recovered[0] != current:
+                    text, confidence = recovered
+                    result["readings"] = [{"text": text, "confidence": confidence},
+                                          *(r for r in readings if r["text"] != text)]
+                    continue
             if result["math"] < .98 or not readings:
                 continue
             best = readings[0]

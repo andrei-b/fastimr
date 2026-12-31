@@ -88,8 +88,17 @@ class InlineVerifier:
 
     def __init__(self):
         self.model = None
+        self._marks = None
+        self._detail = None
         self.indices = _indices.IndexReader()
         self.letters = _letters.LetterReader()
+
+    def recover(self, image, original=""):
+        """Read a complete marked span, even when the sequence model abstains."""
+        if self._marks is None:
+            from ._marks import MarkReader
+            self._marks = MarkReader(self)
+        return self._marks.read(image, original)
 
     def _classify(self, parts):
         if self.model is None:
@@ -99,6 +108,50 @@ class InlineVerifier:
         pixels = np.stack([p for _, p in parts])[:, None]
         scores, = self.model.run(None, {"ink": pixels})
         return [(LABELS[s.argmax()], float(s.max())) for s in scores]
+
+    def _letter_check(self, image, text):
+        """Only change a confirmed confusable, preserving the rest of the notation."""
+        call = re.fullmatch(r"([a-zA-Z])\(([xzZL])\)", text)
+        symbol = re.fullmatch(r"([ZLxz])([_^]\{[a-zA-Z0-9]\})?", text)
+        if not (call or symbol):
+            return None
+        try:
+            pixels = _engine.prepare(image)
+        except ValueError:
+            return None
+        if self._detail is None:
+            self._detail = _spatial.session(Path(__file__).with_name("models") / "inline-detail.onnx")
+            _engine.validate_detail(self._detail)
+        # Restoring a broken serif at one contrast can fuse an adjacent
+        # stem at another. Use the source and normalized ink independently.
+        views = [(pixels, 85), (pixels, 65)]
+        native = _ink(image)
+        if native is not None:
+            views.insert(0, (native[None] / 255, 72))
+        for view, threshold in views:
+            parts = _engine.separate_glyphs(view, threshold)
+            if call:
+                if len(parts) != 4 or not parentheses(np.rint(view[0]*255).astype(np.uint8),
+                                                      parts[1][0], parts[3][0]):
+                    continue
+                original, glyph = call[2], parts[2]
+            else:
+                if len(parts) != (2 if symbol[2] else 1):
+                    continue
+                if symbol[2] and not any("_^"[role-1] == symbol[2][0]
+                                         for role, _ in _engine.script_candidates(parts)):
+                    continue
+                original, glyph = symbol[1], parts[0]
+            (label, score), = _engine.read_details(self._detail, [glyph])
+            lower_z = original == "Z" and label == "z"
+            if lower_z and score < .998:
+                continue
+            if not lower_z and (score < .98 or original+label not in ("xz", "zx", "ZL", "LZ")):
+                continue
+            (check, strength), = self._classify([glyph])
+            if check == label and strength >= (.995 if lower_z else .80):
+                return (call[1]+"("+label+")" if call else label+text[1:]), min(score, strength)
+        return None
 
     def check(self, image, text, confidence, alternatives=()):
         """Return (LaTeX, score) after correction or corroboration, otherwise None."""
@@ -112,6 +165,9 @@ class InlineVerifier:
         function = _letters.CALL.fullmatch(text)
         if image is None or confidence < .35 or not (binary or call or relation or candidate or script or function):
             return None
+        verified = self._letter_check(image, text)
+        if verified:
+            return verified
         ink = _ink(image)
         if ink is None:
             return None

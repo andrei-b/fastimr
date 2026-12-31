@@ -79,6 +79,22 @@ when they separate cleanly, for example in `T_{\mu\nu}`, `A_{\mu i}` or
 variants such as `\phi` and `\varphi`. Tiny or broken glyphs can still
 confuse similar shapes such as Latin `r` and Greek `\tau`.
 
+A [small-glyph classifier](training/README.md#small-glyphs) checks
+confusable pairs such as `T(x)` and `T(z)`, or `Z` and `L`. The verifier
+requires agreement with the alphabet classifier before replacing a letter.
+The paired reader checks two ink thresholds and can promote a different
+single-character index only when another decoder candidate has that index
+and its position agrees with the image.
+
+Inline mode can also recover primes, stars, hats, bars, tildes and stacked
+scripts. A small classifier inspects the full letter and mark together.
+The reader compares the printed ink against rendered mark shapes, checks
+the baseline, and verifies both levels of a stacked script separately.
+A touching star requires consistent letter readings across neighboring cuts.
+`InlineVerifier.recover(image, original="")` returns the complete LaTeX
+and score or `None`. Call it on a known inline crop. The standalone verifier
+does not run the prose filter. See [training](training/README.md#inline-marks).
+
 The script and expression modes remain available as independent readers.
 For clients that combine these readers, InlineVerifier.check accepts a
 Pillow crop, candidate LaTeX, confidence and optional alternative strings.

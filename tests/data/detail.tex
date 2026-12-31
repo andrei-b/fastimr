@@ -1,0 +1,16 @@
+% pdflatex detail.tex && pdftoppm -r 350 -gray -png detail.pdf detail
+\documentclass[10pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[paperwidth=34mm,paperheight=15mm,margin=2mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$#1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{T(z)}
+\sample{T(x)}
+\sample{Z}
+\sample{L}
+\sample{\boldsymbol{Z_{i}}}
+\sample{\boldsymbol{L_{i}}}
+\sample{x}
+\sample{z}
+\end{document}

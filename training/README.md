@@ -975,3 +975,67 @@ The ordered special-operator sequence matched on 1,043 images, up from
 779. Most exact gains came from mixed arithmetic. On the special-only
 sets more attempts also meant more wrong answers. The test measures
 recombined crops and does not establish accuracy on unseen book pages.
+
+## Small glyphs
+
+Train the 68-class detail classifier with the aligned scan pool used
+for inline training. Install PyTorch, ONNX and the MathJax OpenType
+fonts in addition to the reader dependencies. Use `--fonts` to specify
+another directory containing the MathJax fonts.
+
+```sh
+PYTHONPATH=src python training/train_detail.py build/aligned --output src/fastimr/models/inline-detail.onnx
+```
+
+Only the training split of `pieces.json` supplies scanned ink. The trainer
+mixes separated indices, isolated full-size symbols and rendered letters.
+It varies stroke thickness, sampling position, resolution and contrast
+before normalizing the input. The preview run used 4,012 isolated symbols
+and 322 printed indices as source material for 24,364 training examples
+including rendered letters. The model stores its class order in the ONNX
+metadata. Inference checks it against `DETAIL_LABELS` before using the model.
+
+## Inline marks
+
+Train the optional recovery pass with the same aligned training fragments
+and special-symbol pieces used above. Use the training environment with
+PyTorch, ONNX and the MathJax OpenType fonts. Run from the repository root.
+
+```sh
+PYTHONPATH=src python training/train_marks.py build/aligned build/signs \
+    --teacher build/layouts --output build/marks.onnx
+```
+
+The `--teacher` argument is optional. It points at a layout corpus with
+`train/layouts.json` and cached Jetson results from `teach_layouts.py`.
+Only sources from teacher-confirmed training layouts are oversampled.
+Training uses the original fragment labels. The inference package makes
+no network requests. The six classes are prime, star, hat, bar, tilde
+and other. Training composes printed bases with marks and applies small
+rotations, blur, threshold changes, stroke damage and touching edges.
+
+An optional `--nemotron path/to/ocr_6.jsonl` reads local transcriptions from
+[NVIDIA Llama-Nemotron-VLM-Dataset-v1, ocr_6](https://huggingface.co/datasets/nvidia/Llama-Nemotron-VLM-Dataset-v1/blob/main/ocr_6.md).
+This subset uses filtered and re-annotated DocLayNet pages. NVIDIA lists
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and the
+[DocLay Community Data License](https://github.com/DS4SD/DocLayNet/blob/main/LICENSE).
+The importer extracts isolated one- or two-character index patterns only.
+It reconstructs them using separate training scans to create negative
+controls for the mark detector. It ignores prompts, prose, detached
+scripts, prices and compound words. No NVIDIA images or raw transcriptions
+are bundled. Use only complete JSONL records.
+
+The file `src/fastimr/models/marks.onnx` is loaded lazily. Test changes with
+`PYTHONPATH=src python -m unittest discover -s tests` and compare the same
+book crops and ordinary scripts before promoting a new checkpoint.
+
+The bundled checkpoint used 15,922 compositions. A separate experiment
+used the first 1,498 complete rows of NVIDIA's
+[ocr_6.jsonl](https://huggingface.co/datasets/nvidia/Llama-Nemotron-VLM-Dataset-v1/blob/02a9a335f928092a8cd116a64aff334ea8ebcc16/ocr_6.jsonl).
+It found 36 candidate patterns, 27 of which had all the needed training
+glyphs, and added 432 ordinary-index controls. Both mark verifiers returned
+25 correct readings on the same 211 book crops. With 798 rendered marked
+letters at 115, 155 and 205 dpi, the bundled verifier recovered 436, and
+the experiment recovered 435. Both abstained on all 570 ordinary controls.
+These counts measure the recovery pass in isolation. Keep the NVIDIA
+input optional until a broader trial shows an advantage.

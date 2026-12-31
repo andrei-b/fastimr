@@ -1,0 +1,25 @@
+% pdflatex marks.tex && pdftoppm -r 192 -gray -png marks.pdf marks
+\documentclass[10pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[paperwidth=34mm,paperheight=15mm,margin=2mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$#1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{G'}
+\sample{K^{\ast}}
+\sample{K^{8}}
+\sample{x^{i}}
+\sample{\hat{x}}
+\sample{\bar{y}}
+\sample{\tilde{A}}
+\sample{A^{i}_{j}}
+\sample{\delta^{a}_{b}=0}
+\sample{G\to G'}
+\sample{G^{1}}
+\sample{S'.}
+\sample{x'=0}
+\sample{A^{2}_{1}}
+\sample{A^{3}_{2}}
+\sample{x'_{i}}
+\sample{X''}
+\end{document}
