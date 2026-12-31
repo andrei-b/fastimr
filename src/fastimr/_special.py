@@ -6,7 +6,7 @@ import string
 import numpy as np
 from PIL import Image
 
-from . import _engine, _letters, _line, _selector, _spatial
+from . import _engine, _indices, _letters, _line, _selector, _spatial
 
 BINARY = dict(zip("⊕⊗×÷∗±∓∩∪∧∨♯",
                   "oplus otimes times div ast pm mp cap cup wedge vee sharp".split(), strict=True))
@@ -36,6 +36,7 @@ class SpecialReader:
         self.fragments = None
         self.scan = None
         self._formula = None
+        self.indices = _indices.IndexReader()
 
     @property
     def formula(self):
@@ -80,11 +81,11 @@ class SpecialReader:
                 predictions[i] = c, score
         return predictions
 
-    def glyphs(self, image):
+    def glyphs(self, image, threshold=65):
         if image is None or min(image.size) < 10 or image.width > 8192 or image.height > 512:
             return []
         ink = 255 - np.asarray(image.convert("L"))
-        mask = ink > 65
+        mask = ink > threshold
         edges = np.flatnonzero(np.diff(mask.any(axis=0), prepend=False, append=False))
         if not 6 <= len(edges) <= 192:
             return []
@@ -136,12 +137,66 @@ class SpecialReader:
         answers = [self.selector.choose(group, fragment=True) for group in groups]
         return self.refine(images, answers)
 
+    def _negative_powers(self, image, glyphs, *, retry=True):
+        """Check a raised minus and digit together before reading the baseline."""
+        groups = list(glyphs)
+        changed = False
+        for i in range(len(groups)-2, 0, -1):
+            (x, y, end, stop), sign, score = groups[i]
+            if sign != "-" or score < .60:
+                continue
+            (_, top, right, bottom), base, _ = groups[i-1]
+            (left, upper, edge, lower), digit, strength = groups[i+1]
+            h = bottom-top
+            if (not base.isalpha() or x-right > .32*h or left-end > .32*h
+                    or not .28*h <= end-x <= .95*h or stop-y > .30*(end-x)
+                    or not .30*h <= lower-upper <= .82*h or upper > top+.10*h
+                    or not top-.10*h <= lower <= top+.65*h or not upper <= y < stop <= lower):
+                continue
+            # Never split a longer superscript into a power and a baseline digit.
+            if i+2 < len(groups) and groups[i+2][0][3] <= top+.70*h:
+                continue
+            mark = 255 - np.asarray(image.crop((x, upper, edge, lower)).convert("L"))
+            if not _indices._minus_digit(mark):
+                continue
+            (label, confidence), = self.indices.read_many([mark])
+            if confidence < .95 or not re.fullmatch(r"-[0-9]", label):
+                continue
+            if strength >= .80 and digit != label[1]:
+                # In a coarse scan the 1 may be just a solid stem. An operator
+                # prediction on that stem cannot outweigh the full index.
+                if (digit.isalnum() or label != "-1" or edge-left > .35*(lower-upper)
+                        or (mark[:, left-x:] > 65).mean() < .90):
+                    continue
+            groups[i:i+2] = [((x, upper, edge, lower), label, confidence)]
+            changed = True
+        if not changed:
+            return None
+        # A clipped stroke at the left crop edge may precede the first operand.
+        (x, y, end, stop), _, score = groups[0]
+        height = max(box[3]-box[1] for box, _, _ in groups)
+        if (x == 0 and end < .07*height and stop-y < .5*height
+                and groups[1][0][0]-end > .2*height and score < .94):
+            groups = groups[1:]
+        answer = _compact(groups)
+        if not answer and retry and height < 32:
+            # At book resolution a faint bridge can join a parenthesis and
+            # its argument. Only retry after verifying an actual exponent.
+            return self._negative_powers(image, self.glyphs(image, threshold=96), retry=False)
+        return answer
+
     def read(self, image, original):
         """Keep all operands or defer to the original whole-line prediction."""
-        if image is None or image.width < 1.6*image.height:
+        if image is None:
             return original
         glyphs = self.glyphs(image)
         if not glyphs:
+            return original
+        if any(c == "-" for _, c, _ in glyphs) and not (original and r"\math" in original[0]):
+            recovered = self._negative_powers(image, glyphs)
+            if recovered:
+                return recovered
+        if image.width < 1.6*image.height:
             return original
         if any(c in "♯ℓ∂∇∅∞±∓" and score >= .98 for _, c, score in glyphs):
             recovered = _compact(glyphs)
@@ -250,6 +305,11 @@ def _compact(glyphs):
             if not operand or depth == 0:
                 return None
             depth -= 1
+        elif char.startswith("-") and len(char) == 2:
+            if not operand:
+                return None
+            value = "^{" + char + "}"
+            connected = True
         elif char in "+-=♯±∓" or char in RELATION:
             if not operand:
                 return None

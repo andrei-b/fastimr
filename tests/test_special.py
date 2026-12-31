@@ -31,6 +31,9 @@ class SpecialTests(unittest.TestCase):
             7: r"a\otimes b\oplus c\in X",
             13: r"\partial X\subset Y",
             14: r"a\pm b",
+            15: r"A=\psi^{-1}(Y)",
+            16: r"f^{-1}(x)",
+            17: r"B=T^{-2}(Z)",
         }
         for mode in ("expression", "line", "inline"):
             reader = Reader(mode)
@@ -39,6 +42,24 @@ class SpecialTests(unittest.TestCase):
                 with self.subTest(mode=mode, i=i):
                     self.assertIsNotNone(answer)
                     self.assertEqual(answer.latex, cases[i])
+
+    def test_raised_minus_needs_a_complete_signed_digit(self):
+        reader = Reader("expression")._reader.special
+        # A positive power, subtraction, a subscript, a longer mark and an
+        # unmarked function must never be reduced to the same inverse.
+        original = (r"A=\psi(Y)", .98)
+        for i in (18, 19, 20, 21, 22):
+            with self.subTest(i=i), Image.open(sample(i)) as image:
+                self.assertEqual(reader.read(image, original), original)
+        with Image.open(sample(15)) as image:
+            answer = reader.read(image, original)
+            self.assertEqual(answer[0], r"A=\psi^{-1}(Y)")
+            # A bare inverse still works if the crop ends before the argument.
+            parts = reader.glyphs(image)
+            left = parts[2][0][0]
+            right = parts[4][0][2]
+            power = image.crop((left, 0, right, image.height))
+            self.assertEqual(Reader().recognize(power).latex, r"\psi^{-1}")
 
     def test_display_connectors(self):
         cases = {

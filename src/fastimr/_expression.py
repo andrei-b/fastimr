@@ -66,7 +66,7 @@ def valid(tokens):
 # by valid(). Keep the grammar narrow so that prose and ordinary script
 # pairs still go to their original readers.
 _LETTER = r"(?:[a-zA-Z]|\\[a-zA-Z]+)"
-_MARK = r"(?:'|[\^_]\{\\ast\})"
+_MARK = r"(?:'|[\^_]\{\\ast\}|\^\{-[0-9]\})"
 _DECORATED = re.compile(_LETTER + _MARK + r"[.,]?")
 _ARG = _LETTER + r"(?:" + _MARK + r"|[\^_]\{[0-9ijkmn]\})?"
 _COMPACT = re.compile(_LETTER + "(?:" + _MARK + r"|\(" + _ARG + "(?:," + _ARG + r")?\))[.,]?")
