@@ -1,181 +1,217 @@
-"""Fit a small print-specific reader to reviewed, column-separated notation."""
+"""Fit a book-specific classifier from reviewed mathematical type."""
 
-from pathlib import Path
 import re
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
-from . import _engine, _letters, _marks, _special
-
-
-_GREEK = "|".join(sorted(_letters.GREEK.values(), key=len, reverse=True))
-_BASE = rf"(?:[a-zA-Z]|\\(?:{_GREEK})|\\mathfrak\{{[a-zA-Z]\}})"
-_INDEX = r"_\{[0-9]\}"
-_SIGN = r"(?:[=+<>]|\\[gl]eq)"
-_TOKEN = re.compile(rf"{_BASE}|{_INDEX}|{_SIGN}|[()'.,;]")
-_ATOM = rf"{_BASE}'{{0,2}}(?:{_INDEX})?"
-_EXPRESSION = rf"{_ATOM}(?:{_SIGN}{_ATOM})*"
-_LIST = rf"{_EXPRESSION}(?:,{_EXPRESSION})*"
-_SPAN = re.compile(rf"(?:(?:\\[gl]eq)?{_LIST}|\({_LIST}\))[.,;]?")
-_OPERATORS = "()=+<>≤≥"
-_LEVELS = (110, 75, 125, 145, 160)
+from . import _engine, _notation, _print, _print_segments
 
 
-def _parts(image, threshold):
-    """Keep the original box of each column run for baseline checks."""
-    if not (10 <= image.height <= 180 and 6 <= image.width <= 10*image.height):
-        return []
-    gray = ImageOps.autocontrast(image.convert("L"))
-    ink = 255 - np.asarray(gray)
-    mask = ink > threshold
-    runs = _marks._runs(mask.any(axis=0))
-    if not 2 <= len(runs) <= 24:
-        return []
-    result = []
-    for x, end in runs:
-        rows = np.flatnonzero(mask[:, x:end].any(axis=1))
-        y, stop = int(rows[0]), int(rows[-1]+1)
-        result.append(((x, y, end, stop), ink[y:stop, x:end]))
-    return result
+_TOKEN = re.compile(r"\\math(?:bb|cal|frak)\{[a-zA-Z]\}|\\[a-zA-Z]+|\\[{}#]|[^\s]")
+_GLYPHS = set(_print.LABELS) - {_notation.OTHER}
+_MARKS = set(_notation.PUNCT) | set(_notation.OPEN) | _notation.CLOSE | {"'", "!"}
 
 
-def _feature(ink):
-    # Compare both the original aspect ratio and a stretched view. A single
-    # pixel of extra ink can change the width of a printed 1 considerably.
+def _tokens(text):
+    """Expand only the supported LaTeX grammar, keeping explicit script roles."""
+    labels, roles, stack = [], [], [""]
+    # Remember which scripts have already been assigned to each base.
+    used = [set()]
+    if not isinstance(text, str) or len(text) > 512:
+        raise ValueError("Book reference is too long")
+    text = re.sub(r"\\mathrm\{(" + _notation.ROMAN.pattern + r")\}", r"\1", text)
+    text = text.replace(r"^{\prime}", "'")
+    tokens = iter(_TOKEN.findall(text))
+    for label in tokens:
+        if label in ("_", "^"):
+            if (not labels or len(stack) >= 3 or label in used[-1]
+                    or (len(stack) > 1 and (label != "_" or roles[-1] != stack[-1]))
+                    or next(tokens, None) != "{"):
+                break
+            used[-1].add(label)
+            used.append(set())
+            stack.append(stack[-1]+label)
+            continue
+        if label == "}":
+            if len(stack) == 1 or not roles or not roles[-1].startswith(stack[-1]):
+                break
+            stack.pop()
+            used.pop()
+            continue
+        used[-1].clear()
+        if label in (r"\ldots", r"\cdots"):
+            labels.extend(["."]*3)
+            roles.extend([stack[-1]]*3)
+            continue
+        if label.startswith("\\") and label[1:] in _notation.FUNCTIONS:
+            labels.extend(label[1:])
+            roles.extend([stack[-1]]*(len(label)-1))
+            continue
+        if label == r"\to":
+            label = r"\rightarrow"
+        if label not in _GLYPHS:
+            break
+        labels.append(label)
+        roles.append(stack[-1])
+    else:
+        if len(stack) == 1 and 1 <= len(labels) <= 40:
+            return labels, roles
+    raise ValueError(f"Unsupported book notation: {text}")
+
+
+def _align(image, text):
+    labels, target = _tokens(text)
+    ink = _print_segments._normalize(image)
+    if ink is not None:
+        if len(labels) == 1 and labels[0] not in _MARKS and labels[0] not in _notation.SIGNS:
+            rows, cols = np.nonzero(ink > 80)
+            if (len(rows) and max(rows)-min(rows) >= 5
+                    and len(_print_segments._runs((ink > 80).any(axis=0))) == 1):
+                yield labels[0], "", ink[min(rows):max(rows)+1, min(cols):max(cols)+1]
+                return
+        views = _print_segments._views(ink)
+        for boxes in sorted(views, key=lambda v: -len(views[v])):
+            if len(boxes) != len(labels):
+                continue
+            top = min(box[1] for box in boxes)
+            height = max(box[3] for box in boxes)-top
+            if _notation.roles(labels, boxes, top, height) != target:
+                continue
+            if not _notation.compose(labels, target, boxes, top, height):
+                continue
+            for label, role, (x, y, end, stop) in zip(labels, target, boxes, strict=True):
+                yield label, role, ink[y:stop, x:end]
+            return
+    raise ValueError(f"Cannot align reviewed glyphs: {text}")
+
+
+def _small(ink):
+    """Render a second scan pitch without changing the script assignment."""
+    height, width = ink.shape
+    if height < 14 or width < 4:
+        return None
+    scale = max(.42, 8/height)
+    small = Image.fromarray(ink).resize(
+        (max(2, round(scale*width)), round(scale*height)), Image.Resampling.LANCZOS)
+    bounds = small.point(lambda pixel: 255 if pixel > 74 else 0).getbbox()
+    if bounds:
+        return np.asarray(small.crop(bounds))
+
+
+def _partial(ink):
+    """Simulate a descender cut by the bottom of the selection."""
+    if len(ink) < 9 or ink.shape[1] < 4:
+        return
+    for fraction in (.70, .79, .88):
+        partial = ink[:round(len(ink)*fraction)]
+        rows, cols = np.nonzero(partial > 68)
+        if len(rows) and rows.max() == len(partial)-1:
+            yield partial[rows.min():, cols.min():cols.max()+1]
+
+
+def _feature(ink, features):
+    """Combine the frozen feature map with the actual print at two aspect ratios."""
     square = Image.fromarray(ink).resize((16, 16), Image.Resampling.BILINEAR)
-    vector = np.r_[_engine.fit_glyph(ink).ravel(), np.asarray(square).ravel()/255]
-    return vector / max(np.linalg.norm(vector), 1e-8)
-
-
-def _semicolon(ink):
-    # A detached dot above the comma distinguishes a semicolon from a
-    # lowered digit or a narrow letter.
-    h, w = ink.shape
-    runs = _marks._runs((ink > 100).any(axis=1))
-    return (len(runs) == 2 and runs[0][1] <= .36*h and runs[1][0] >= .40*h
-            and runs[1][1]-runs[1][0] >= 1.3*w)
-
-
-def _layout(tokens, parts):
-    """Require a complete span. Do not turn adjacent text into a formula."""
-    text = "".join(tokens)
-    if not _SPAN.fullmatch(text) or not ("_" in text or "'" in text or re.search(_SIGN, text)):
-        return False
-    top = min(box[1] for box, _ in parts)
-    height = max(box[3] for box, _ in parts) - top
-    if height < 10:
-        return False
-    for token, ((x, y, right, bottom), ink) in zip(tokens, parts, strict=True):
-        if token.startswith("_"):
-            if (not .28*h <= bottom-y <= 1.15*h or y < start+.20*h or bottom < base
-                    or (bottom == base and y < start+.35*h) or x-last > .50*height):
-                return False
-        elif token == "'":
-            if (y > start+.20*h or bottom > start+.55*h or x-last > .45*height
-                    or _marks.similarity(ink, "prime") < .68):
-                return False
-        elif token in (".", ","):
-            if y < top+.49*height or bottom-y > .45*height or right-x > .29*height:
-                return False
-        elif re.fullmatch(_BASE, token):
-            start, base, h = y, bottom, bottom-y
-            if h < .35*height or bottom < top+.55*height:
-                return False
-        last = right
-    return True
+    pixels = np.r_[_engine.fit_glyph(ink).ravel(), np.asarray(square, np.float32).ravel()/255]
+    return np.r_[pixels/max(np.linalg.norm(pixels), 1e-8),
+                 features/max(np.linalg.norm(features), 1e-8)] * np.float32(2**-.5)
 
 
 class BookReader:
-    """Learn glyphs from reviewed (Pillow crop, LaTeX) pairs for one book.
+    """Learn a glyph classifier from reviewed (Pillow crop, LaTeX) pairs.
 
-    Supply examples from other pages only. This reader abstains on unfamiliar
-    symbols, joined ink and unsupported layouts. Scores are visual similarities.
+    Use references from other pages of the same book. The fitter operates
+    in memory and leaves the shared print model unchanged.
     """
 
     def __init__(self, examples):
-        features, labels = [], []
+        labels, inks = [], []
+        self.roles = set()
         for image, text in examples:
-            if len(text) > 512:
-                raise ValueError("Book reference is too long")
-            tokens = _TOKEN.findall("".join(text.split()))
-            if len(tokens) > 24 or "".join(tokens) != "".join(text.split()):
-                raise ValueError(f"Unsupported book notation: {text}")
-            for level in _LEVELS:
-                parts = _parts(image, level)
-                if len(parts) == len(tokens) and _layout(tokens, parts):
-                    break
-            else:
-                raise ValueError(f"Cannot align reviewed glyphs: {text}")
-            for token, (_, ink) in zip(tokens, parts, strict=True):
-                if re.fullmatch(_BASE, token) or token.startswith("_"):
-                    features.append(_feature(ink))
-                    labels.append(token)
+            for label, role, ink in _align(image, text):
+                if label in _MARKS:
+                    continue
+                labels.append(label)
+                inks.append(ink)
+                self.roles.add(role)
             if len(labels) > 512:
                 raise ValueError("Too many references for one book")
         if len(set(labels)) < 2:
             raise ValueError("Book profiles require at least two classes")
-        self.labels, ids = np.unique(labels, return_inverse=True)
-        self.samples = np.stack(features)
-        self.ids = ids
-        # Regularized least squares on a polynomial kernel. Fit in sample
-        # space because reviewed books typically have very few examples.
-        kernel = (self.samples @ self.samples.T)**4
-        self.weights = np.linalg.solve(kernel + .12*np.eye(len(ids)), np.eye(len(self.labels))[ids])
-        self.special = _special.SpecialReader(Path(__file__).with_name("models"))
+        for label, ink in zip(labels.copy(), inks.copy(), strict=True):
+            reduced = _small(ink)
+            if reduced is not None:
+                labels.append(label)
+                inks.append(reduced)
+        self.reader = _print.PrintReader()
+        _, features = self.reader.model.predict(inks)
+        self.samples = np.stack([_feature(ink, feat) for ink, feat in zip(inks, features, strict=True)])
+        self.labels, self.ids = np.unique(labels, return_inverse=True)
+        self.classes = [_print.LABELS.index(label) for label in self.labels]
+        kernel = (self.samples @ self.samples.T)**6
+        targets = np.eye(len(self.labels))[self.ids]
+        self.weights = np.linalg.solve(kernel + .12*np.eye(len(labels)), targets)
 
-    def _match(self, scores, similarities):
-        first, second = scores.argsort()[-2:][::-1]
-        strength = float(similarities[self.ids == first].max())
-        # Both the learned classifier and the nearest observed print must
-        # prefer this label by a margin. Reject unfamiliar glyphs as well.
-        if (strength >= .865 and scores[first] >= .32 and scores[first]-scores[second] >= .18
-                and strength - similarities[self.ids != first].max() >= .025):
-            return str(self.labels[first]), strength
+        # Do not train the main fit on partial glyphs. At a crop edge,
+        # compare against clipped examples from this book as well.
+        partials = [(idx, part) for idx, ink in zip(self.ids, inks, strict=True)
+                    if self.labels[idx] in _notation._DESCENDERS for part in _partial(ink)]
+        self.partial = None
+        if partials:
+            ids, parts = zip(*partials)
+            _, features = self.reader.model.predict(parts)
+            self.partial = np.stack([_feature(part, feat) for part, feat in zip(parts, features, strict=True)])
+            self.partial_ids = np.asarray(ids)
 
-    def _read(self, parts):
-        if not parts:
-            return None
-        images = [ink for _, ink in parts]
-        operators = self.special.operators(images)
-        similarity = np.stack([_feature(ink) for ink in images]) @ self.samples.T
-        scores = similarity**4 @ self.weights
-        top = min(box[1] for box, _ in parts)
-        height = max(box[3] for box, _ in parts) - top
-        tokens, strengths = [], []
-        for i, ((x, y, end, stop), ink) in enumerate(parts):
-            sign, strength = operators[i]
-            w, h = end-x, stop-y
-            if sign in _OPERATORS and strength >= .92 and max(w, h) >= .58*height:
-                token = _special.tex(sign)
-            elif (i == len(parts)-1 and h > .50*height and w <= .25*height
-                  and y >= top+.20*height and _semicolon(ink)):
-                token, strength = ";", 1.
-            elif (stop <= top+.48*height and .16*height <= h <= .43*height
-                  and .24 <= w/h <= 1.05):
-                token, strength = "'", 1.
-            else:
-                match = self._match(scores[i], similarity[i])
-                # A prime above a lowercase letter can make the subscript
-                # look small relative to the whole span. Check ink first.
-                if (match and match[0].startswith("_") and match[1] >= .94
-                        and tokens and (tokens[-1] == "'" or re.fullmatch(_BASE, tokens[-1]))):
-                    token, strength = match
-                elif h <= .38*height and w <= .29*height and y >= top+.49*height:
-                    token = "," if h >= 1.38*w and h >= .21*height else "."
-                    strength = 1.
-                elif match:
-                    token, strength = match
-                else:
-                    return None
-            tokens.append(token)
-            strengths.append(strength)
-        if _layout(tokens, parts):
-            return _special._join(tokens), min(1., min(strengths))
+    def _edge_match(self, vector, full):
+        similarity = self.partial @ vector
+        index = similarity.argmax()
+        strength = float(similarity[index])
+        label = self.partial_ids[index]
+        rival = max(full[self.ids != label].max(),
+                    similarity[self.partial_ids != label].max(initial=0.))
+        if strength >= .87 and strength >= rival+.065:
+            return str(self.labels[label]), min(1., strength)
+
+    def _adapt(self, ink, data):
+        if not data:
+            return {}
+        vectors = np.stack([_feature(ink[y:b, x:r], feat) for (x, y, r, b), (_, feat) in data.items()])
+        similarity = vectors @ self.samples.T
+        scores = similarity**6 @ self.weights
+        matches = {}
+        for box, row, sims, vector in zip(data, scores, similarity, vectors, strict=True):
+            first, second = row.argsort()[-2:][::-1]
+            strength = float(sims[self.ids == first].max())
+            margin = strength - sims[self.ids != first].max()
+            # Small indices lose edge pixels even on an otherwise sharp
+            # page. Let a distinctly clearer classifier margin compensate
+            # only if the shared network also sees that shape.
+            normal = strength >= .855 and row[first] >= .25 and row[first]-row[second] >= .16 and margin >= .025
+            small = (box[3]-box[1] <= min(18, .6*len(ink)) and strength >= .82 and margin >= .065
+                     and row[first] >= .45 and row[first]-row[second] >= .3
+                     and data[box][0][self.classes[first]] >= .04)
+            if normal or small:
+                matches[box] = str(self.labels[first]), min(1., strength)
+            elif (self.partial is not None and box[3] == len(ink)
+                  and box[1] >= .32*len(ink) and box[2]-box[0] <= .65*len(ink)):
+                match = self._edge_match(vector, sims)
+                if match:
+                    matches[box] = match
+        return matches
+
+    def _supports(self, labels, levels, strengths, matched):
+        # A single familiar digit or sign is insufficient evidence for the
+        # whole formula. Count letters and numbers, including scripts.
+        content = [i for i, c in enumerate(labels) if c not in _MARKS and c not in _notation.SIGNS]
+        support = [i for i in content if i in matched]
+        if len(support) < max(2, len(content)/2):
+            return False
+        if not any(not levels[i] for i in support):
+            return False
+        return all(i in matched or strengths[i] >= .87 for i in content)
 
     def recognize(self, image):
-        """Return (LaTeX, similarity) only when multiple ink thresholds agree."""
-        found = [answer for t in _LEVELS
-                 if (answer := self._read(_parts(image, t)))]
-        if len(found) >= 2 and len({text for text, _ in found}) == 1:
-            return found[0][0], sorted(score for _, score in found)[-2]
+        """Return (LaTeX, similarity) only for spans supported by this book."""
+        return self.reader.read(image, book=self)

@@ -1159,3 +1159,111 @@ letters at 115, 155 and 205 dpi, the bundled verifier recovered 436, and
 the experiment recovered 435. Both abstained on all 570 ordinary controls.
 These counts measure the recovery pass in isolation. Keep the NVIDIA
 input optional until a broader trial shows an advantage.
+
+## Printed inline math
+
+`training/train_print.py` trains the shared print pass used by
+`Reader("inline")`, `InlineVerifier.printed` and `BookReader`. The latter
+fits a separate kernel ridge classifier using the frozen 576-dimensional
+feature map and the reviewed pixels. Only the shared network is exported
+to `src/fastimr/models/print.onnx`. Inference uses ONNX Runtime and NumPy.
+
+The training run used 3,634 distinct glyph images checked against 55
+DjVu pages from four books. It mixed these with 6,449 training pieces
+from the aligned scans and special-symbol data, and 821 rendered
+MathJax examples. It used 114,653 training instances across 279 classes
+including a rejection class. Training changes scale, stroke thickness,
+tilt, blur, threshold, small cracks, edge loss and paper noise. It retains
+some examples at the original scan pitch.
+
+### Train with your own reviewed scans
+
+Use a separate set of pages for fitting book profiles and for evaluation.
+Crop individual reviewed characters, including the actual small print.
+Check Greek variants, typefaces, punctuation, and the dot of each i or j
+against the source. Remove touching neighbors and mislabeled fragments.
+Store tight grayscale crops with light ink on black. Create an
+`index.json` array in the directory containing the crops. For example,
+
+```json
+[
+  {"image": "a.png", "label": "a", "split": "train", "book": "A", "page": 2},
+  {"image": "alpha.png", "label": "\\alpha", "split": "train", "book": "A", "page": 3}
+]
+```
+
+The label is the printed glyph alone. The layout reader assigns its
+position separately. See `fastimr._print.LABELS` for the vocabulary.
+The other input directories contain `pieces.json` arrays with `image`,
+`text` and `split` fields and dark ink on light paper, as used for
+the scan and [special symbol](#special-symbols-in-composite-formulas)
+training. All loaders take only rows marked `train`. Together the inputs
+must cover every class. Keep each book's private crops and profiles local.
+
+With the package dependencies, PyTorch, ONNX and the MathJax OTF fonts
+installed, run from the checkout root.
+
+```sh
+PYTHONPATH=src python training/train_print.py reviewed aligned signs \
+  --fonts /usr/share/fonts/opentype/mathjax --epochs 27 --seed 6493 --threads 2 \
+  --output build/print.onnx
+```
+
+The training set used for the bundled weights is private. The command
+trains the same architecture with the supplied images. The exported
+network accepts batches of 24 by 24 ink images and outputs label scores
+and frozen features. Inference checks the ordered label list stored
+in the ONNX metadata before scoring any crops.
+
+### Four-book evaluation
+
+The four books cover number theory, combinatorics, algebraic topology
+and mathematical problems. Pages are disjoint across the following
+groups. The same books supply both training and evaluation pages.
+
+| Group | Pages | Checked samples |
+| --- | ---: | ---: |
+| Shared network | 55 | 3,634 individual glyphs |
+| Book profiles | 82 | 689 glyphs or expressions |
+| Saved inline requests used for development | 11 | 150 expressions |
+| Other development pages | 13 | 190 expressions |
+| Reserved evaluation pages | 21 | 160 expressions |
+
+The last set contains 40 hand-transcribed, multi-glyph spans per book.
+The references were fixed before testing the updated readers. The same
+regions were evaluated at native DjVu resolution (300 or 400 dpi) and
+downsampled to 150 dpi. Count each resolution separately. These are
+selected inline formulas with known boundaries. They do not measure
+whole-page detection, standalone equation quality or transfer to a new book.
+
+The baseline was the inline reader at `418e546`. For the last column at
+each resolution, a profile trained on that book's separate reference
+pages reads the crop first. If it abstains, the updated inline reader
+supplies the result. The previous profile implementation could use 53
+of the 689 references. Its two predictions per resolution left the
+baseline exact score unchanged.
+
+| Book | Previous 150 | Updated 150 | Profile 150 | Previous native | Updated native | Profile native |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| s01 | 12 | 27 | 26 | 8 | 25 | 24 |
+| s02 | 3 | 22 | 29 | 12 | 31 | 35 |
+| s03 | 4 | 25 | 28 | 3 | 23 | 30 |
+| s04 | 18 | 27 | 26 | 16 | 31 | 30 |
+| Total out of 160 | 37 | 101 | 109 | 39 | 110 | 119 |
+
+A match requires the entire formula, including punctuation. Scoring
+ignores whitespace, spacing and delimiter sizing commands, braces around
+single alphanumeric indices and common aliases for primes, ellipses,
+arrows, inequalities and stars. With only whitespace removed, the three
+scores are 37, 93 and 103 at 150 dpi and 39, 103 and 117 at native size.
+
+At native size the profiles corrected 11 misses and changed two correct
+readings to errors. They returned a reading on 103 crops, 88 of them
+correct. At 150 dpi they corrected 12 misses and lost four. They returned
+93 readings, 76 correct. The combined reader left 16 crops blank at
+native size and 17 at 150 dpi. The largest gains came on s02 and s03.
+Check a separate page before using a profile throughout a book.
+
+Of the 160 spans, 101 contained a subscript or superscript. At native
+size exact matches on these rose from 27 to 62 with the shared reader and
+67 with profiles. At 150 dpi the counts were 19, 53 and 59.

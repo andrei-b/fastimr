@@ -348,6 +348,44 @@ class InlineReader:
         self.script = _engine.Reader(models / "inline-book-paired.onnx")
         self.expression = ExpressionReader(models / "expression.onnx", self.script)
 
+    def _retry_print(self, item, result):
+        # Grey paper and white page masks can depress the script model's
+        # math score. Retry the *gate* only for complete, structured print,
+        # and require both binarizations to pass it independently.
+        image = item.expression[0]
+        if image is None or result["math"] < .02 or image.width < 1.3*image.height:
+            return
+        printed = self.verifier.printed(image)
+        if not printed or printed[1] < .90:
+            return
+        text, confidence = printed
+        if not (text.count("_") >= 2 or "(" in text or "!" in text
+                or text.count(",") >= 2 or text.count("\\") >= 3):
+            return
+        gray = ImageOps.autocontrast(image)
+        inputs = []
+        # Closely spaced indices in wide lists can bleed together.
+        # Test the darker interior of each stroke for these spans.
+        dense = (image.width >= 6*image.height and text.count("_") >= 3 and confidence >= .97)
+        for threshold in ((55, 80) if dense else (65, 105)):
+            view = prepare_inline(gray.point(lambda v: 255 if v > threshold else 0))
+            if view is None:
+                return
+            inputs.append(view.pixels)
+        # On native bilevel pages the two threshold images are identical.
+        # Test independent lower pitches for high-confidence structured math.
+        scores = [answer["math"] for answer in self.script.read(inputs)]
+        score = min(scores)
+        if (score < _engine.MATH_THRESHOLD and image.height >= 30 and confidence >= .96
+                and result["math"] >= .50):
+            views = [prepare_inline(gray.resize((round(image.width*h/image.height), h),
+                                                Image.Resampling.BILINEAR)) for h in (16, 24)]
+            if all(views):
+                results = self.script.read([view.pixels for view in views])
+                score = min(answer["math"] for answer in results)
+        if score >= _engine.MATH_THRESHOLD:
+            result.update(math=score, readings=[{"text": text, "confidence": confidence}])
+
     def read(self, batch):
         scripts = self.script.read([item.pixels for item in batch])
         candidates = [item.expression if result["math"] >= _engine.MATH_THRESHOLD else (None, [])
@@ -406,6 +444,21 @@ class InlineReader:
                                           [r["text"] for r in readings[1:]])
             if checked:
                 text, confidence = checked
+                result["readings"] = [{"text": text, "confidence": confidence},
+                                      *(r for r in readings if r["text"] != text)]
+        for item, result in zip(batch, scripts, strict=True):
+            if result["math"] < _engine.MATH_THRESHOLD:
+                self._retry_print(item, result)
+                continue
+            readings = result["readings"]
+            current = readings[0]["text"] if readings else ""
+            alternatives = ()
+            if readings and readings[0]["confidence"] < .80:
+                alternatives = [r["text"] for r in readings[1:]]
+            printed = self.verifier.printed(item.expression[0], current, gated=True,
+                                            alternatives=alternatives)
+            if printed:
+                text, confidence = printed
                 result["readings"] = [{"text": text, "confidence": confidence},
                                       *(r for r in readings if r["text"] != text)]
         return scripts

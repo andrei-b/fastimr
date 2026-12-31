@@ -59,11 +59,14 @@ class ExpressionTests(unittest.TestCase):
         image = DATA / "wide-inline.png"
         reader = self.inline._reader.expression
         with patch.object(reader, "read", return_value=[None]):
-            # Only the second full-crop reader can recover the line.
+            # Both recovery passes must see the full crop.
             self.assertEqual(self.inline.recognize(image).latex,
                              r"\mathcal{M}(1)\longrightarrow\mathcal{M}(3)\times\mathcal{M}(5)")
             with patch.object(reader, "retry_scans", return_value=[]):
-                self.assertIsNone(self.inline.recognize(image))
+                self.assertEqual(self.inline.recognize(image).latex,
+                                 r"\mathcal{M}(1)\longrightarrow\mathcal{M}(3)\times\mathcal{M}(5)")
+                with patch.object(self.inline._reader.verifier, "printed", return_value=None):
+                    self.assertIsNone(self.inline.recognize(image))
 
     def test_compact_notation(self):
         expected = ["F'", r"L^{\ast}", "E(L)", r"S(\alpha,\beta)",

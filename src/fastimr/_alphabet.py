@@ -89,6 +89,7 @@ class InlineVerifier:
     def __init__(self):
         self.model = None
         self._marks = None
+        self._print = None
         self._detail = None
         self.indices = _indices.IndexReader()
         self.letters = _letters.LetterReader()
@@ -99,6 +100,22 @@ class InlineVerifier:
             from ._marks import MarkReader
             self._marks = MarkReader(self)
         return self._marks.read(image, original)
+
+    def printed(self, image, original="", *, gated=False, alternatives=(), sequence=False):
+        """Offer a complete print reading when it adds reliable structure.
+
+        Set gated only for crops accepted by the inline math classifier.
+        Pass alternatives from a weak script reading to corroborate a base.
+        Set sequence when the original came from a FastIMR sequence reader.
+        """
+        from ._print import PrintReader, _accept
+
+        if self._print is None:
+            self._print = PrintReader()
+        result = self._print.read(image)
+        if result and _accept(original, *result, gated=gated, alternatives=alternatives, sequence=sequence):
+            return result
+        return None
 
     def _classify(self, parts):
         if self.model is None:

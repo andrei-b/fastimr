@@ -95,6 +95,15 @@ A touching star requires consistent letter readings across neighboring cuts.
 and score or `None`. Call it on a known inline crop. The standalone verifier
 does not run the prose filter. See [training](training/README.md#inline-marks).
 
+For complete spans of print the [glyph reader](training/README.md#printed-inline-math)
+tries several ink thresholds, separates overlapping scripts, and tests cuts
+through touching letters or brackets. A small convolutional network scores
+each shape. The reader uses positions to recover nested indices, primes,
+lists and balanced delimiters. It checks the resulting LaTeX against the
+sequence models and keeps their other readings available for review.
+On a weak math score, a structured span can be checked again at two ink
+thresholds or scan sizes. Both scores must pass the inline math threshold.
+
 The script and expression modes remain available as independent readers.
 For clients that combine these readers, InlineVerifier.check accepts a
 Pillow crop, candidate LaTeX, confidence and optional alternative strings.
@@ -158,24 +167,39 @@ book = BookReader([
 crop = Image.open("query.png")
 match = book.recognize(crop)
 if match:
-    print(*match)  # LaTeX and visual similarity
+    print(*match)  # LaTeX and score
 else:
     print(Reader().recognize(crop))
 ```
 
-The reader fits a regularized classifier on the ink of each distinct
-letter and lowered digit. It checks the nearest printed glyph, the baseline
-and agreement across ink thresholds. FastIMR's operator classifier reads
-the signs independently. Scores measure visual similarity, not calibrated
-probabilities. The default `Reader` and its model files stay unchanged.
+The book classifier fits in memory. It combines the shared print network's
+features with two views of each reviewed glyph and learns a regularized
+mapping to that book's labels. It also checks smaller versions of the print
+and compares a cut-off descender against partial shapes only at the crop
+edge. It needs similar shapes, a clear lead over competing labels and
+support for the layout from other pages. Scores reflect the strength of
+the visual evidence. Treat them as uncalibrated. Fitting a profile leaves
+the packaged weights and other readers unchanged.
 
-Use separated Latin, Greek or Fraktur letters, single digit subscripts,
-apostrophes for primes, comparisons, addition, parentheses and lists.
-Examples include `a'_{1}=b'_{2}` and `(A_{1},A_{2})`. A profile needs two
-distinct labels and supports up to 512 glyphs. Unsupported references or
-a mismatch between the printed columns and the label raise `ValueError`.
-An unknown target can return `None`. Touching print, stacked scripts and
-handwritten marks can still cause errors.
+Supply separated Latin, Greek, Fraktur, calligraphic or blackboard-bold
+letters, comparisons, primes, lists or expressions with scripts. Use braces
+for indices, as in `A_{i}`, `h_{w_{1}}^{2}` and `(A_{1},A_{2})`. An isolated
+reviewed letter can teach a shape. Include whole expressions to teach
+the script positions. Each profile needs at least two distinct labels
+and can contain up to 512 labeled glyphs before resizing. An unsupported
+command or a reference that cannot be aligned raises `ValueError`.
+
+Use `book.recognize` on known math spans. A returned reading requires
+book evidence for at least two letters or numbers, including a base,
+and at least half the content glyphs. It returns `None` if uncertain.
+The caller can then use the usual inline reader. Ambiguous fonts, missing
+ink, and dense or touching scripts can still cause errors.
+
+In a [four-book evaluation](training/README.md#four-book-evaluation)
+on reserved pages, the shared reader matched 110 of 160 inline formulas
+at native resolution, up from 39. The profiles raised this to 119.
+At 150 dpi the corresponding scores were 37, 101 and 109. The benefit
+varied by book. Check the profile on separate pages before a batch run.
 
 ## Long formulas
 
