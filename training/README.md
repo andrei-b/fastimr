@@ -995,6 +995,42 @@ and 322 printed indices as source material for 24,364 training examples
 including rendered letters. The model stores its class order in the ONNX
 metadata. Inference checks it against `DETAIL_LABELS` before using the model.
 
+### Book-specific glyph experiment
+
+Run the offline experiment from the repository root with the aligned
+GTDB scan pool, ONNX and the reader dependencies. The optional
+`--budgets` flag repeats the full-resolution test with 10, 25, 50 and
+100 reviewed examples, averaging ten seeded samples for each size.
+
+```sh
+PYTHONPATH=src python training/benchmark_book_glyphs.py build/aligned --budgets
+```
+
+The benchmark exposes the 432 features and 68 logits of the frozen
+detail model in memory. It fits a separate linear correction for each
+article and resolution. The reference labels on pages 1–3 simulate
+review. Scoring uses later pages and excludes any glyph identical to
+a reference after normalization. Only isolated letters and digits from
+the development and test splits are eligible. The benchmark reports
+exact matches, fixes and regressions as JSON lines. It leaves the
+packaged model and normal recognition unchanged.
+
+| GTDB article | Resolution | Reviewed | Evaluated | Original matches | Adapted matches | Fixes | Regressions |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ASENS_1997_367_384 | Original | 275 | 1,993 | 1,987 | 1,987 | 0 | 0 |
+| BSMF_1970_165_192 | Original | 166 | 2,118 | 1,774 | 2,075 | 305 | 4 |
+| ASENS_1997_367_384 | One sixth | 275 | 1,993 | 1,985 | 1,986 | 1 | 0 |
+| BSMF_1970_165_192 | One sixth | 166 | 2,118 | 1,686 | 2,042 | 370 | 14 |
+
+The table uses Pillow 10.2.0, NumPy 1.26.4 and ONNX Runtime 1.32.0.
+Resizing with another Pillow version can change individual glyph scores.
+
+At original resolution all gains came from the second article. Using
+only 25 reviewed samples in that article yielded 127.6 fixes and 24.3
+regressions on average. These results measure the glyph classifier
+with known crop boundaries. The effect on full formulas and the value
+of real user corrections remain unmeasured.
+
 ## Inline marks
 
 Train the optional recovery pass with the same aligned training fragments
