@@ -28,7 +28,11 @@ def sources(root):
         if not pair and (len(label) != 1 or label not in LABELS):
             continue
         with Image.open(root / row["image"]) as image:
-            ink = ImageOps.invert(image.convert("L"))
+            gray = image.convert("L")
+            # A dark paper background can exceed the ink threshold.
+            if row.get("paper"):
+                gray = ImageOps.autocontrast(gray)
+            ink = ImageOps.invert(gray)
         if pair:
             # Only take cleanly separated indices with exactly one gap.
             cols = np.asarray(ink).max(axis=0) > 85

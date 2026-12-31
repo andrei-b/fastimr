@@ -1031,6 +1031,90 @@ regressions on average. These results measure the glyph classifier
 with known crop boundaries. The effect on full formulas and the value
 of real user corrections remain unmeasured.
 
+### DjVu crops and additional trainable layers
+
+The offline generator uses DjVuLibre (`ddjvu` and `djvutxt`) and the FastIMR
+reader dependencies. Choose DjVu books with word-level text and a mask
+layer for the ink. For paper, use scans with a textured background layer.
+The two lists can overlap. Bitonal pages alone usually supply no texture.
+
+Run from the repository root with your own paths. The layer experiments
+also use PyTorch, ONNX and ONNX Runtime. Use a fresh output directory for
+each corpus.
+
+```sh
+export PYTHONPATH=src
+python training/djvu_examples.py build/djvu --ink book.djvu --paper paper.djvu
+python training/train_book_layers.py build/djvu build/heads --pool build/aligned
+python training/train_book_layers.py build/djvu build/heads --indices-only
+python training/benchmark_djvu.py build/djvu build/heads
+python training/benchmark_djvu.py build/djvu build/heads --index-pool build/aligned
+```
+
+Omit `--pool build/aligned` and the last command if you have no GTDB pool.
+Use `--train-pages` and `--test-pages` with space-separated page numbers
+available in every input. Both foreground and background sources follow
+the same split. The generator rejects repeated ink bitmaps and ambiguous
+word segmentation. It checks alphanumeric labels with the alphabet model
+and parentheses by shape. The resulting labels are weak supervision.
+
+Each row in `pieces.json` contains a LaTeX target, image path, split,
+book ID, character boxes in left/top/width/height order, ink sources
+and paper patch. `sources.json` records their original page coordinates.
+The `flat` directory holds matched white controls with identical ink,
+scale and blur. The crops are recombinations of scanned glyphs.
+Keep the source books, crops and trained weights local.
+
+The training command freezes the 432-feature encoder and fits an additive
+correction to its 68 logits. The three options use a linear map, one
+64-unit hidden layer or two hidden layers of 64 and 32 units. Per-book
+runs compare original glyphs alone, glyphs plus white controls and glyphs
+plus textured composites. The shared index run uses only script positions
+and pools the books to increase coverage of rare marks. All options use
+the same AdamW schedule. Only the textured models are exported. Each
+ONNX head takes `features` and `logits` from the detail classifier and
+returns adjusted logits. The benchmark loads them in a separate reader.
+The packaged reader and its original weights stay unchanged.
+
+#### Development measurements
+
+Five books supplied the ink and three supplied 288 paper patches. The
+run used seed 874 and 2,400 training crops per book. Training pages were
+31–39, 41, 59, 72, 82, 94 and 99. Evaluation pages were 51–56, 71, 73
+and 93. The data contained 12,000 training and 2,400 evaluation images,
+each with a matched white control. Figures below count correct readings.
+
+| Evaluation | Original | One layer | Two layers | Three layers |
+| --- | ---: | ---: | ---: | ---: |
+| 1,600 complete DjVu composites, per-book heads | 1,120 | 1,133 | 1,133 | 1,128 |
+| 1,600 known index boxes, per-book heads | 1,506 | 1,503 | 1,497 | 1,503 |
+| 1,600 known index boxes, shared heads | 1,506 | 1,547 | 1,541 | 1,537 |
+| 4,111 GTDB glyphs, original size, per-article heads | 3,761 | 4,100 | 4,098 | 4,096 |
+| 4,111 GTDB glyphs, one sixth size, per-article heads | 3,671 | 4,105 | 4,104 | 4,089 |
+
+The full reader gained only on single-character scripts. Calls and double
+indices were unchanged. The shared linear head trained on white controls
+scored 1,546 on the index boxes, one below the paper version. Most of the
+gain came from pooling index examples. The GTDB experiment fits a separate
+head on the first three pages of each article with simulated reviews and
+paper augmentation. Its original-size linear control on white reached
+4,099. The optimizer differs from the earlier linear experiment.
+
+For a separate transfer check, the shared index heads used only DjVu
+training examples. Among 366 GTDB formula crops at each resolution,
+the segmentation step had to find two separate components with plausible
+script geometry. The sample counts below reflect this filter.
+
+| Scale | Eligible | Original | One layer | Two layers | Three layers |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original | 338 | 314 | 313 | 315 | 316 |
+| One quarter | 330 | 316 | 310 | 310 | 313 |
+| One sixth | 249 | 214 | 207 | 220 | 227 |
+
+The three-layer model helped the smallest isolated marks but caused
+regressions at quarter size. These checks cover known crops and do not
+establish an improvement in whole-page OCR.
+
 ## Inline marks
 
 Train the optional recovery pass with the same aligned training fragments
