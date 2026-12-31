@@ -140,6 +140,43 @@ or rejected crops. Unreadable files raise an error. Inline and script modes requ
 score of at least 0.90. Line mode requires a confidence of at least 0.80, an
 interior operator, balanced parentheses and a complete final operand.
 
+## Learning the print of one book
+
+For a known formula crop, `BookReader` can learn from a few manually
+transcribed crops from other pages of the same book. Supply dark ink on
+opaque, light paper. Keep the references and the target pages separate.
+
+```python
+from PIL import Image
+from fastimr import BookReader, Reader
+
+book = BookReader([
+    (Image.open("first.png"), r"A_{1}"),
+    (Image.open("second.png"), r"B_{2}"),
+    (Image.open("comparison.png"), r"\alpha>\beta"),
+])
+crop = Image.open("query.png")
+match = book.recognize(crop)
+if match:
+    print(*match)  # LaTeX and visual similarity
+else:
+    print(Reader().recognize(crop))
+```
+
+The reader fits a regularized classifier on the ink of each distinct
+letter and lowered digit. It checks the nearest printed glyph, the baseline
+and agreement across ink thresholds. FastIMR's operator classifier reads
+the signs independently. Scores measure visual similarity, not calibrated
+probabilities. The default `Reader` and its model files stay unchanged.
+
+Use separated Latin, Greek or Fraktur letters, single digit subscripts,
+apostrophes for primes, comparisons, addition, parentheses and lists.
+Examples include `a'_{1}=b'_{2}` and `(A_{1},A_{2})`. A profile needs two
+distinct labels and supports up to 512 glyphs. Unsupported references or
+a mismatch between the printed columns and the label raise `ValueError`.
+An unknown target can return `None`. Touching print, stacked scripts and
+handwritten marks can still cause errors.
+
 ## Long formulas
 
 The wide decoder also trains on short expressions cut from scanned journal

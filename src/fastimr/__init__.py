@@ -9,8 +9,9 @@ from PIL import Image
 
 from . import _display, _engine, _expression, _line, _multiline, _scientific, _spatial
 from ._alphabet import InlineVerifier
+from ._book import BookReader
 
-__all__ = ["InlineVerifier", "Reader", "Reading", "Result"]
+__all__ = ["BookReader", "InlineVerifier", "Reader", "Reading", "Result"]
 Crop = str | PathLike[str] | Image.Image
 
 
