@@ -1,0 +1,13 @@
+% pdflatex compound.tex && pdftoppm -r 216 -gray -png compound.pdf compound
+\documentclass[10pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[paperwidth=132mm,paperheight=30mm,margin=2mm]{geometry}
+\pagestyle{empty}
+\newcommand{\sample}[1]{\vspace*{\fill}\centerline{$\displaystyle #1$}\vspace*{\fill}\newpage}
+\begin{document}
+\sample{x+y\otimes z=a\oplus b-c}
+\sample{A\cap B\cup C\subset D\cap E\cup F}
+\sample{\frac{\sqrt{x}}{y}+\frac{1}{2}=\sqrt{a}\otimes\frac{3}{4}}
+\sample{\sum_{i=1}^{n}\frac{a_i}{x}\oplus\int_{0}^{1}\frac{b}{y}=\sqrt{z}}
+\sample{\frac{x}{\frac{y}{z}}\otimes\sqrt{a}=\frac{a+b}{c}}
+\end{document}

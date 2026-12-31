@@ -35,6 +35,15 @@ class SpecialReader:
         self.model = None
         self.fragments = None
         self.scan = None
+        self._formula = None
+
+    @property
+    def formula(self):
+        if self._formula is None:
+            from ._formula import FormulaReader
+
+            self._formula = FormulaReader(self.models)
+        return self._formula
 
     def classify(self, images):
         if not images:
@@ -157,6 +166,20 @@ class SpecialReader:
         # The scientific reader owns long arrow sequences and annotated arrows.
         if all(c in "→⟶⇒↦↔" for c in signs):
             return original
+        previous = self._segments(image, original, glyphs, cuts, signs)
+        if len(glyphs) < 9 or (len(signs) < 2 and not any(c == "=" for _, c, _ in glyphs)):
+            return previous
+        # Do not discard existing Greek letters, script styles or sentence
+        # punctuation just to rediscover the same sequence of operators.
+        if previous:
+            from ._formula import SIGNS, tokens
+
+            existing = [t for t in tokens(previous[0]) if t in SIGNS]
+            if existing == signs or any(cmd in previous[0] for cmd in (r"\math", r"\longrightarrow")):
+                return previous
+        return self.formula.chain(image, signs) or previous
+
+    def _segments(self, image, original, glyphs, cuts, signs):
         if original:
             commands = re.findall(r"\\[a-zA-Z]+", original[0])
             if len(cuts) < 2 or all(tex(c) in commands for c in signs):

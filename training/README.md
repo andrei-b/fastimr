@@ -905,3 +905,73 @@ benchmarks held steady at 132/300 scanned chains, 59/120 rendered chains
 and 462/700 scanned layouts. These results measure recombined fragments.
 Accuracy on complete book pages also depends on locating the formula,
 retaining both ends and separating touching glyphs.
+
+## Whole-formula training
+
+The sequence reader in `formula.onnx` learns one LaTeX target per image.
+A horizontal chain stays intact. For a stacked display the existing
+2D parser places the limits, arguments and connecting symbols in reading
+order on a single strip. Geometric markers anchor the CTC alignment for
+braces, large operators and rules. The bidirectional LSTM sees the whole
+strip. It learns the text and symbols across those boundaries. A wrong
+geometric interpretation can still prevent a correct transcription.
+
+The original special-symbol set above supplies 1,800 training formulas.
+A second set mixes scanned arithmetic, equalities and special operators
+and includes fractions inside denominators. A third set adds printed
+letters and scripts to scanned structures. This improves coverage of
+letters with few scanned examples. It uses DejaVu Serif and Liberation
+Serif in regular, italic and bold weights. Each of the three sets adds
+1,800 distinct training labels. Run from the project root after preparing
+the special-symbol data above.
+
+```sh
+export PYTHONPATH="$PWD/src"
+out=build/special
+terms=build/chains/pieces
+ops=build/layouts/operators
+python training/complex_scans.py "$terms" "$ops" "$out/signs" "$out/mixed" --mixed
+python training/complex_scans.py "$terms" "$ops" "$out/signs" "$out/variants" --variants --counts 1800 0 0
+python training/train_formula.py "$out/equations" "$out/mixed" "$out/variants" --work "$out/fit"
+python training/complex_scans.py "$terms" "$ops" "$out/signs" "$out/extra-special" --counts 0 0 300 --seed 9201
+python training/complex_scans.py "$terms" "$ops" "$out/signs" "$out/extra-mixed" --counts 0 0 300 --seed 9201 --mixed
+for name in equations mixed extra-special extra-mixed
+do
+    python training/benchmark_special.py "$out/$name/test" --save "$out/$name.json"
+done
+```
+
+The trainer checks for article and formula overlap across splits. It
+kept 5,090 of 5,400 training images (1,800 chains, 1,694 fractions and
+roots, 1,596 calculus displays) and 358 of 360 development images.
+It excludes crops when the parser cannot provide a compatible structure,
+or the normalized sequence exceeds the length budget. The convolutional
+layers from `adapted.onnx` stay frozen. Five epochs update the LSTM
+and the enlarged CTC head. The best development exact-match rate minus
+token error selected epoch three. Export replaces `src/fastimr/models/formula.onnx`
+and checks ONNX predictions against PyTorch.
+
+The reader checks four scales and requires agreement on at least two.
+A chain retry must include the independently detected special operators
+in order. The earlier reading takes priority if it already contains that
+sequence. On stacked expressions the new model checks uncertain regions
+only when there is a confirmed special operator between structures.
+
+The table compares the full reader against `61f592e`. All rejections
+count as misses. We inspected the first 720 examples during integration
+and adjusted the rule for retaining existing readings. The final 600
+were generated after that change. They use distinct combinations of
+pieces from the same two held-out articles. No test images entered training.
+
+| Set | Formulas | Exact before | Exact after | Wrong before | Wrong after | Blank before | Blank after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Special operators | 360 | 130 | 140 | 133 | 162 | 97 | 58 |
+| Mixed arithmetic | 360 | 87 | 155 | 192 | 168 | 81 | 37 |
+| Fresh special operators | 300 | 113 | 121 | 109 | 129 | 78 | 50 |
+| Fresh mixed arithmetic | 300 | 71 | 123 | 159 | 140 | 70 | 37 |
+| Total | 1,320 | 401 | 539 | 593 | 599 | 326 | 182 |
+
+The ordered special-operator sequence matched on 1,043 images, up from
+779. Most exact gains came from mixed arithmetic. On the special-only
+sets more attempts also meant more wrong answers. The test measures
+recombined crops and does not establish accuracy on unseen book pages.

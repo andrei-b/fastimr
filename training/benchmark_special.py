@@ -42,7 +42,7 @@ def evaluate(folder, save=None):
         for name, answer in zip(paths, results, strict=True):
             text = records[name]["text"]
             prediction = answer.latex if answer else ""
-            operators = [tex(op["label"]) for op in records[name]["operators"]]
+            operators = [tex(op["label"]) for op in records[name]["operators"] if tex(op["label"]) in SIGNS]
             predicted = [t for t in re.findall(r"\\[a-zA-Z]+", prediction) if t in SIGNS]
             stats["exact"] += tokens(text) == tokens(prediction)
             stats["signs"] += predicted == operators

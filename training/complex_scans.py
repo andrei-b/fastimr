@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import random
+import string
 
 import numpy as np
 from PIL import Image, ImageFilter
@@ -30,24 +31,54 @@ def line_text(tile):
     return "".join(t if isinstance(t, str) else t[0] for t in tile.tokens)
 
 
+def add_print_variants(groups, rng):
+    """Broaden sparse letter and script coverage without borrowing evaluation scans."""
+    from extra import draw_line
+
+    fonts = ("DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf",
+             "LiberationSerif-Regular.ttf", "LiberationSerif-Italic.ttf", "LiberationSerif-Bold.ttf")
+    alphabet = string.ascii_letters + string.digits + "Il1O0PpZz"
+    for key in ("single", "term"):
+        # Retain some original book operands even in these extra examples.
+        original = groups[key]
+        groups[key] = rng.sample(original, min(len(original), 400))
+        for i in range(1400):
+            c, d = rng.choice(alphabet), rng.choice(alphabet)
+            if key == "term":
+                index = rng.choice("0123456789ijkmn")
+                c = rng.choice([c+d, c+"("+d+")", c+"_{"+index+"}", c+"^{"+index+"}"])
+            font = rng.choice(fonts)
+            im = draw_line(c, rng, font)
+            axis = im.height * (.36 if "_" in c else .63 if "^" in c else .5)
+            groups[key].append(Piece(im, c, axis, f"print/{font}/{key}/{i}"))
+    for op in BINARY:
+        for p in list(groups[op]):
+            w, h = p.image.size
+            width = max(4, round(w*rng.uniform(.8, 1.8 if op in "∧∨" else 1.25)))
+            groups[op].append(Piece(resize(p.image, width, h), op, p.axis, p.source))
+
+
 class LongComposer(Composer):
     def operand(self, kind):
         if kind == "chain":
             return self.term()
         if kind == "nested":
             return self.fraction(self.radical(self.argument()), self.argument())
+        if kind == "double":
+            return self.fraction(self.argument(), self.fraction(self.term(), self.term()))
         if kind == "root":
             return self.radical(self.argument())
         frac = self.fraction(self.argument(), self.argument())
         return frac if kind == "frac" else self.large(kind, frac)
 
-    def equation(self, family):
+    def equation(self, family, *, mixed=False):
         rng = self.rng
         self.sources.clear()
         if family == "chain":
             kinds = [family] * rng.randint(6, 10)
         elif family == "fraction":
-            kinds = [rng.choice(("frac", "root", "nested")) for _ in range(rng.randint(3, 5))]
+            choices = ("frac", "root", "nested", "double") if mixed else ("frac", "root", "nested")
+            kinds = [rng.choice(choices) for _ in range(rng.randint(3, 5))]
         else:
             kinds = ["sum", "int", rng.choice(("nested", "frac", "root"))]
             rng.shuffle(kinds)
@@ -56,12 +87,20 @@ class LongComposer(Composer):
         if not binary or not relation:
             raise ValueError("Both scanned operators and relations are required")
         pivot = rng.randrange(1, len(kinds))
+        if mixed:
+            # Keep one special operator and an equality. Mix arithmetic
+            # and set operators elsewhere, including both ends of a chain.
+            special = rng.choice([i for i in range(1, len(kinds)) if i != pivot])
         tiles, targets = [], []
         for i, kind in enumerate(kinds):
             if i:
-                op = rng.choice(relation if i == pivot else binary)
+                if mixed:
+                    op = "=" if i == pivot else rng.choice(binary if i == special or rng.random() < .4 else "+-")
+                else:
+                    op = rng.choice(relation if i == pivot else binary)
                 source = self.pick(op)
-                scale = rng.uniform(43, 53) / min(1.7*source.image.height, source.image.width)
+                width = source.image.width
+                scale = rng.uniform(43, 53) / (width if op in "+-=" else min(1.7*source.image.height, width))
                 im = resize(source.image, *(max(1, round(d*scale)) for d in source.image.size))
                 targets.append((len(tiles), op, source.source))
                 tiles.append(Tile(im, im.height//2, [tex(op)]))
@@ -96,17 +135,20 @@ class LongComposer(Composer):
         return line, dict(text=text, family=family, operators=boxes, sources=self.sources.copy())
 
 
-def generate(terms, operators, signs, output, counts, seed=821):
+def generate(terms, operators, signs, output, counts, seed=821, *, mixed=False, variants=False):
     seen = set()
     for i, (split, count) in enumerate(zip(("train", "dev", "test"), counts, strict=True)):
         composer = LongComposer(sources(terms, operators, signs, split), random.Random(seed+i))
+        if variants and split == "train":
+            add_print_variants(composer.buckets, composer.rng)
         folder = output / split
         folder.mkdir(parents=True, exist_ok=True)
         records = {}
         for _ in range(5*count):
             if len(records) == count:
                 break
-            im, record = composer.equation(("chain", "fraction", "calculus")[len(records) % 3])
+            arithmetic = composer.rng.random() < .5 if variants and split == "train" else mixed
+            im, record = composer.equation(("chain", "fraction", "calculus")[len(records) % 3], mixed=arithmetic)
             if record["text"] in seen:
                 continue
             seen.add(record["text"])
@@ -124,5 +166,10 @@ if __name__ == "__main__":
     for key in ("terms", "operators", "signs", "output"):
         parser.add_argument(key, type=Path)
     parser.add_argument("--counts", nargs=3, type=int, default=[1800, 180, 360])
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--mixed", action="store_true", help="mix arithmetic, equalities and special operators")
+    parser.add_argument("--variants", action="store_true", help="add printed training terms to scanned structures")
     args = parser.parse_args()
-    generate(args.terms, args.operators, args.signs, args.output, args.counts)
+    seed = args.seed if args.seed is not None else (1327 if args.mixed else 821)
+    generate(args.terms, args.operators, args.signs, args.output, args.counts,
+             seed=seed, mixed=args.mixed, variants=args.variants)

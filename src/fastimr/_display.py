@@ -393,6 +393,8 @@ class DisplayReader:
             for (k, _), answer in zip(operands, refined, strict=True):
                 if answer != entries[k][0]:
                     entries[k] = answer, False
+            if any(not entry or entry[1] < .9999 for entry, _ in entries):
+                self.special.formula.display(tokens, entries, positions)
 
     def read(self, layouts):
         # A matrix can have dozens of fragments. Keep batches bounded, and

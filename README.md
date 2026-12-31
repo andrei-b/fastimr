@@ -1,8 +1,11 @@
 # FastIMR
 
 FastIMR turns a cropped image of printed mathematics into LaTeX on the CPU.
-Version 0.5.1 adds a reader for inline expressions such as arrow relations,
-products and indexed operators. All ONNX weights run offline after installation.
+Version 0.6.0 adds a reader trained on complete formulas assembled from
+scanned fragments. It checks long chains and nested displays, including
+special operators, fractions, roots, sums and integrals. The inline reader
+also checks Greek letters and two-letter indices. The bundled ONNX models
+run offline after installation.
 
 ## Install from source
 
@@ -30,6 +33,8 @@ From the terminal you can choose a reader for each batch.
 
 ```sh
 fastimr --mode inline tests/data/inline-expressions-1.png
+fastimr --mode line tests/data/compound-1.png
+fastimr --mode display tests/data/compound-4.png
 fastimr --mode display tests/data/structured-07.png tests/data/display-4.png
 fastimr --mode scientific tests/data/scientific-7.png
 fastimr --mode multiline tests/data/structured-11.png
@@ -130,6 +135,12 @@ expressions such as `pm+q\ell` and `g(L_{1}\sharp L_{2})`. The reader needs
 clear gaps on both sides of each operator to split a chain. Touching
 symbols and ambiguous operands can still spoil the whole reading.
 See the [special symbol evaluation](training/README.md#special-symbols-in-composite-formulas).
+
+For long chains with missing operators, FastIMR can retry the entire
+formula at four scales. It also checks uncertain terms in stacked displays
+with a model trained on complete formulas. The 2D parser still determines
+the order of limits, numerators, denominators and roots. See the
+[whole-formula training results](training/README.md#whole-formula-training).
 
 Pass the complete horizontal crop, including both ends. The reader can use
 up to 3,072 pixels of normalized width. It keeps short equations on the
