@@ -1206,6 +1206,7 @@ installed, run from the checkout root.
 ```sh
 PYTHONPATH=src python training/train_print.py reviewed aligned signs \
   --fonts /usr/share/fonts/opentype/mathjax --epochs 27 --seed 6493 --threads 2 \
+  --save-training build/print-training \
   --output build/print.onnx
 ```
 
@@ -1214,6 +1215,60 @@ trains the same architecture with the supplied images. The exported
 network accepts batches of 24 by 24 ink images and outputs label scores
 and frozen features. Inference checks the ordered label list stored
 in the ONNX metadata before scoring any crops.
+
+### Refine a shared print checkpoint
+
+`--save-training` writes `train.pt` and `train-pixels.npz`. Keep both
+private. Use the same alphabet and the same reviewed glyph format when
+adding scans. The second pool can cover a subset of the alphabet.
+
+```sh
+PYTHONPATH=src python training/refine_print.py more-reviewed \
+  build/print-training/train.pt build/print-training/train-pixels.npz \
+  build/refined --focus --count 25500 --keep .55 --seed 18751 \
+  --epochs 9 --lr .00030 --italic .32 --threads 2
+```
+
+This run mixes new examples with a fresh sample of earlier training
+images each epoch. A frozen copy of the original network supplies soft
+targets for replay images. `--focus` repeats a bounded number of difficult
+examples. `--italic` controls the fraction of augmented glyphs that
+receive an additional slant. `--teacher` can identify the original
+checkpoint when continuing from a later epoch. Compare `print-N.onnx`
+on separate pages and regression sets before replacing `print.onnx`.
+
+The current refinement used 11,382 checked glyphs from three more
+books together with 3,634 earlier reviewed glyphs. It retained the
+seventh of nine checkpoints. The training metrics count individual
+glyphs, while the recognition checks compare complete expressions.
+
+### Fit a pair of layers per book
+
+The [book API](../README.md#what-a-book-learns) fits these weights whenever
+a `BookReader` is constructed. This needs only reviewed formula crops and
+the packaged classifier. It works independently of shared model training.
+
+* The input fit learns a regularized 576 by 576 residual on normalized
+  24 by 24 ink. Its targets draw on similar, confident originals of
+  the same class. Restored pixels stay within the valid ink range.
+* The output fit maps normalized frozen features to a correction for each
+  class. The target is the reviewed one-hot label minus a softened shared
+  prediction. Each logit correction is bounded to ±3 before renormalizing.
+  All classes remain available on a sparsely reviewed book.
+* The two fits use ridge regression. Repeated normalized glyphs have one
+  vote. Contradictorily labeled copies are excluded from layer fitting.
+  Synthetic copies cannot meet the minimum count of original glyphs.
+
+Use the same disjoint sets of reviewed and evaluation pages in all four
+layer settings. Compare against both a shared reader and a book with
+`layers="off"`. Include ordinary words as negative examples. These
+checks separate the effect of the layers from the effect of adding
+more visual references and measuring the script positions.
+
+For inline evaluations use `Reader("inline").recognize_many(crops, book=book)`.
+The lower-level `book.recognize(crop)` returns only the book's proposal.
+The public reader also checks whether the crop contains math and can
+fall back to the shared models on a weak book match.
 
 ### Four-book evaluation
 

@@ -178,6 +178,10 @@ def train(args):
     torch.manual_seed(args.seed)
     torch.set_num_threads(args.threads)
     x, y = samples(args)
+    if args.save_training:
+        args.save_training.mkdir(exist_ok=True, parents=True)
+        np.savez_compressed(args.save_training / "train-pixels.npz",
+                            x=x.numpy(), y=y.numpy(), labels=_print.LABELS)
     model = PrintNet()
     optimizer = torch.optim.AdamW(model.parameters(), lr=.004)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs)
@@ -194,6 +198,9 @@ def train(args):
         schedule.step()
         print(epoch+1, round(correct/len(x), 4), flush=True)
     args.output.parent.mkdir(exist_ok=True, parents=True)
+    if args.save_training:
+        torch.save({"model": model.state_dict(), "labels": list(_print.LABELS)},
+                   args.save_training / "train.pt")
     export(model, x[:1], args.output)
 
 
@@ -205,5 +212,7 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=27)
     parser.add_argument("--threads", type=int, default=3)
     parser.add_argument("--seed", type=int, default=6493)
+    parser.add_argument("--save-training", type=Path,
+                        help="Directory for a private training checkpoint and replay samples")
     parser.add_argument("--output", type=Path, default=Path("src/fastimr/models/print.onnx"))
     train(parser.parse_args())

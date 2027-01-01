@@ -1,10 +1,14 @@
 # FastIMR
 
 FastIMR turns a cropped image of printed mathematics into LaTeX on the CPU.
-Version 0.6.0 adds a reader trained on complete formulas assembled from
-scanned fragments. It checks long chains and nested displays, including
-special operators, fractions, roots, sums and integrals. The inline reader
-also checks Greek letters and two-letter indices. The bundled ONNX models
+Version 0.7.0 improves printed inline expressions, small indices and
+two-dimensional equations. An optional [book profile](#what-a-book-learns)
+learns from reviewed crops in the same volume. It measures the size and
+position of scripts and can fit separate input and output layers while
+keeping the shared model fixed.
+
+The reader checks long chains and nested displays, including special
+operators, fractions, roots, sums and integrals. The bundled ONNX models
 run offline after installation.
 
 ## Install from source
@@ -103,6 +107,9 @@ lists and balanced delimiters. It checks the resulting LaTeX against the
 sequence models and keeps their other readings available for review.
 On a weak math score, a structured span can be checked again at two ink
 thresholds or scan sizes. Both scores must pass the inline math threshold.
+In a book with reviewed examples, a strong match to a short differential
+such as `dx` or `\partial y` can also trigger a size check. At least two
+sizes must score 0.90 or higher on the math classifier.
 
 The script and expression modes remain available as independent readers.
 For clients that combine these readers, InlineVerifier.check accepts a
@@ -180,6 +187,54 @@ edge. It needs similar shapes, a clear lead over competing labels and
 support for the layout from other pages. Scores reflect the strength of
 the visual evidence. Treat them as uncalibrated. Fitting a profile leaves
 the packaged weights and other readers unchanged.
+
+For a page with several crops, fit once and pass the same book to the
+reader. Use a fresh set of reviewed examples for each volume. Exclude
+the current page before creating the `BookReader`.
+
+```python
+book = BookReader(reviewed_examples, layers="both")
+print(book.proportions)
+print(book.adaptation)
+inline_results = Reader("inline").recognize_many(crops, book=book)
+display_results = Reader("display").recognize_many(equations, book=book)
+```
+
+The inline reader still checks whether each crop looks like math. The
+display reader can consult the book on individual parts of an equation.
+To include printed rows with an equals sign in display mode, pass
+`equation_rows=True`. This option is useful on isolated equation crops.
+
+### What a book learns
+
+The reader measures how far subscripts and superscripts move and how
+their sizes relate to the main type. `book.proportions` reports the
+share of each role among the reviewed symbols. Where the samples support
+a comparison, `script_scale` estimates the script height as a fraction of
+the usual height for that type. For example, `0.64` means 64% as tall.
+One letter at several artificial resolutions counts as one observation.
+Use `use_proportions=False` to switch off the measurements.
+
+Two optional layers fit the print of the current book. The input layer
+learns to restore weak glyphs from clearer examples of the same symbol.
+The output layer learns which alternatives the frozen classifier tends
+to confuse. They check uncertain glyphs after segmentation, alongside
+the book's visual matches. If bold type has joined two symbols, the
+reader can try a second cut through a rejected shape. Both sides need
+support from the fitted classifier and matching samples from this book.
+A script still needs evidence for its position.
+Both fits use NumPy and run locally on the CPU.
+
+Set `layers` to `"both"` (default), `"input"`, `"output"` or `"off"`.
+The last setting keeps the book's visual matches and layout measurements.
+Omit `book` when calling the reader to use just the shared models.
+Each layer needs at least 24 distinct original glyphs with at least two
+classes represented twice. The input fit also needs a weak glyph with
+a usable restoration target. `book.adaptation` reports how many distinct
+originals and classes survived and which layers actually fitted. A small
+profile can still supply direct matches.
+
+### Choosing references
 
 Supply separated Latin, Greek, Fraktur, calligraphic or blackboard-bold
 letters, comparisons, primes, lists or expressions with scripts. Use braces

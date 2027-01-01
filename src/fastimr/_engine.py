@@ -39,6 +39,19 @@ PAIR_TEXT = re.compile(r"([a-zA-Z0-9]|\\[a-zA-Z]+) ?([_^])\{([a-zA-Z0-9]|\\[a-zA
 SYMBOLS = {latex_name: char for char, latex_name in COMMANDS.items()}
 
 
+def session(path):
+    """Keep inactive models out of the CPU budget for a page of crops."""
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 2
+    options.inter_op_num_threads = 1
+    # A reader alternates between several small networks. Spinning in
+    # each inactive thread pool can starve the next stage on small CPUs.
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+
 def fit_glyph(ink):
     """Fit one tight ink box into a centered square without stretching it."""
     h, w = ink.shape
@@ -1414,11 +1427,7 @@ def visual_choice(model, image, result):
 
 class Reader:
     def __init__(self, path, *, training_ranker=False):
-        import onnxruntime as ort
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 2
-        options.inter_op_num_threads = 1
-        self.session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+        self.session = session(path)
         metadata = self.session.get_modelmeta().custom_metadata_map
         schema = metadata.get("schema")
         self.glyphs = metadata.get("glyph_schema") == GLYPH_SCHEMA
@@ -1431,32 +1440,32 @@ class Reader:
         detail = Path(path).with_name("inline-detail.onnx")
         self.detail = None
         if self.pairs and not training_ranker and detail.is_file():
-            self.detail = ort.InferenceSession(str(detail), options, providers=["CPUExecutionProvider"])
+            self.detail = session(detail)
             validate_detail(self.detail)
         verifier = Path(path).with_name("inline-script-stem.onnx")
         self.stems = None
         if self.pairs and verifier.is_file():
-            self.stems = ort.InferenceSession(str(verifier), options, providers=["CPUExecutionProvider"])
+            self.stems = session(verifier)
         candidate = Path(path).with_name("inline-candidates.onnx")
         self.candidates = None
         if self.pairs and candidate.is_file():
-            self.candidates = ort.InferenceSession(str(candidate), options, providers=["CPUExecutionProvider"])
+            self.candidates = session(candidate)
             if self.candidates.get_modelmeta().custom_metadata_map.get("candidate_schema") != CANDIDATE_SCHEMA:
                 raise ValueError("incompatible inline candidate classifier")
         ranker = Path(path).with_name("inline-ranker.onnx")
         focus = Path(path).with_name("inline-focus.onnx")
         self.ranker = self.focus = self.subscript = None
         if self.candidates and focus.is_file() and (ranker.is_file() or training_ranker):
-            self.focus = ort.InferenceSession(str(focus), options, providers=["CPUExecutionProvider"])
+            self.focus = session(focus)
             if self.focus.get_modelmeta().custom_metadata_map.get("candidate_schema") != CANDIDATE_SCHEMA:
                 raise ValueError("incompatible focused inline classifier")
         if self.focus and not training_ranker:
-            self.ranker = ort.InferenceSession(str(ranker), options, providers=["CPUExecutionProvider"])
+            self.ranker = session(ranker)
             if self.ranker.get_modelmeta().custom_metadata_map.get("rank_schema") != RANK_SCHEMA:
                 raise ValueError("incompatible inline candidate ranker")
         subscript = Path(path).with_name("inline-subscript.onnx")
         if self.ranker and subscript.is_file():
-            self.subscript = ort.InferenceSession(str(subscript), options, providers=["CPUExecutionProvider"])
+            self.subscript = session(subscript)
             if self.subscript.get_modelmeta().custom_metadata_map.get("subscript_schema") != SUBSCRIPT_SCHEMA:
                 raise ValueError("incompatible inline subscript classifier")
 

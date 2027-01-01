@@ -51,6 +51,27 @@ def _minus(ink):
             and bar[rows[0]:rows[-1]+1].mean() >= .65)
 
 
+def _baseline_x(image, original, reading):
+    """Distinguish a lowercase x from a descending chi before a relation."""
+    plain = "".join(reading.split())
+    if not re.fullmatch(r"x(?:[=<>]|\\(?:neq|leq|geq))\d[.,;]?", plain):
+        return False
+    if "".join(original.split()) != r"\chi" + plain[1:]:
+        return False
+    ink = _ink(image)
+    if ink is None:
+        return False
+    mask = ink > 80
+    edges = np.flatnonzero(np.diff(mask.any(axis=0), prepend=False, append=False))
+    if len(edges) != (8 if plain[-1] in ".,;" else 6):
+        return False
+    first = np.flatnonzero(mask[:, edges[0]:edges[1]].any(axis=1))
+    digit = np.flatnonzero(mask[:, edges[4]:edges[5]].any(axis=1))
+    h = digit[-1]-digit[0]+1
+    return (h >= 12 and .48*h <= first[-1]-first[0]+1 <= .83*h
+            and abs(first[-1]-digit[-1]) <= .10*h)
+
+
 def _role(box, script):
     x, y, w, h = box
     a, b, u, v = script
@@ -101,19 +122,24 @@ class InlineVerifier:
             self._marks = MarkReader(self)
         return self._marks.read(image, original)
 
-    def printed(self, image, original="", *, gated=False, alternatives=(), sequence=False):
+    def printed(self, image, original="", *, gated=False, alternatives=(), sequence=False,
+                original_confidence=1.):
         """Offer a complete print reading when it adds reliable structure.
 
         Set gated only for crops accepted by the inline math classifier.
-        Pass alternatives from a weak script reading to corroborate a base.
+        For strong readings pass only high-confidence alternatives.
         Set sequence when the original came from a FastIMR sequence reader.
+        Supply original_confidence only for the corresponding model reading.
         """
-        from ._print import PrintReader, _accept
+        from ._print import PrintReader
+        from ._print_choice import accept
 
         if self._print is None:
             self._print = PrintReader()
-        result = self._print.read(image)
-        if result and _accept(original, *result, gated=gated, alternatives=alternatives, sequence=sequence):
+        result = self._print.read(image, hint=original if gated or sequence else "")
+        if result and (accept(original, *result, gated=gated, alternatives=alternatives,
+                              sequence=sequence, original_confidence=original_confidence)
+                       or (gated or sequence) and result[1] >= .98 and _baseline_x(image, original, result[0])):
             return result
         return None
 

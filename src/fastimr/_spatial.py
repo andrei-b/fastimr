@@ -7,6 +7,8 @@ import re
 import numpy as np
 from PIL import Image, ImageOps
 
+from ._engine import session
+
 SIZE = (672, 192)
 MAX_TOKENS = 256
 BOS, PAD, EOS, UNKNOWN = 0, 1, 2, 3
@@ -67,15 +69,6 @@ def complete(text):
         elif match[0] in (r"\begin", r"\end"):
             return False
     return not stack
-
-
-def session(path):
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 2
-    options.inter_op_num_threads = 1
-    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
 class SpatialReader:

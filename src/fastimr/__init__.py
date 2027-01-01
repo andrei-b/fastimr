@@ -29,10 +29,10 @@ class Result(Reading):
     alternatives: tuple[Reading, ...]
 
 
-def _prepare(crop: Crop, mode: str):
+def _prepare(crop: Crop, mode: str, *, equation_rows=False):
     if not isinstance(crop, Image.Image):
         with Image.open(crop) as image:
-            return _prepare(image, mode)
+            return _prepare(image, mode, equation_rows=equation_rows)
     if "A" in crop.getbands() or "transparency" in crop.info:
         rgba = crop.convert("RGBA")
         crop = Image.new("RGB", rgba.size, "white")
@@ -48,7 +48,7 @@ def _prepare(crop: Crop, mode: str):
     if mode == "multiline":
         return _multiline.prepare(crop)
     if mode == "display":
-        return _display.prepare(crop)
+        return _display.prepare(crop, equation_rows=equation_rows)
     if mode == "line":
         return _line.prepare_equation(crop)
     try:
@@ -100,25 +100,37 @@ class Reader:
         best = choices[0]
         return Result(best.latex, best.confidence, float(output["math"]), tuple(choices[1:]))
 
-    def recognize(self, crop: Crop) -> Result | None:
+    def recognize(self, crop: Crop, *, book: BookReader | None = None, equation_rows: bool = False) -> Result | None:
         """Return the best reading or None if no math reading was accepted."""
-        return self.recognize_many([crop])[0]
+        return self.recognize_many([crop], book=book, equation_rows=equation_rows)[0]
 
-    def recognize_many(self, crops: Iterable[Crop]) -> list[Result | None]:
-        """Read an iterable of paths or Pillow images, preserving input order."""
+    def recognize_many(self, crops: Iterable[Crop], *, book: BookReader | None = None,
+                       equation_rows: bool = False) -> list[Result | None]:
+        """Read in input order. An optional book applies only to this call.
+
+        Inline mode still requires its usual math score. Display mode uses
+        the book to check uncertain glyphs within the geometric layout.
+        Set equation_rows in display mode to also try isolated printed
+        rows with physical equals signs on the scan.
+        """
+        if equation_rows and self._mode != "display":
+            raise ValueError("equation_rows requires mode='display'")
+        if book is not None and self._mode not in ("inline", "display"):
+            raise ValueError("book requires mode='inline' or mode='display'")
         results = []
         batch, positions = [], []
 
         def flush():
             if not batch:
                 return
-            for index, output in zip(positions, self._reader.read(batch), strict=True):
+            outputs = self._reader.read(batch) if book is None else self._reader.read(batch, book=book)
+            for index, output in zip(positions, outputs, strict=True):
                 results[index] = self._result(output)
             batch.clear()
             positions.clear()
 
         for crop in crops:
-            pixels = _prepare(crop, self._mode)
+            pixels = _prepare(crop, self._mode, equation_rows=equation_rows)
             if pixels is not None:
                 positions.append(len(results))
                 batch.append(pixels)

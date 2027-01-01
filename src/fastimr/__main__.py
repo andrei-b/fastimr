@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import asdict
+from importlib.metadata import PackageNotFoundError, version
 import json
 
 from . import Reader
@@ -9,6 +10,11 @@ from . import Reader
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    try:
+        release = version("fastimr")
+    except PackageNotFoundError:
+        release = "source checkout"
+    parser.add_argument("--version", action="version", version=f"FastIMR {release}")
     parser.add_argument("--mode", default="inline",
                         choices=("inline", "script", "expression", "line", "display",
                                  "spatial", "scientific", "multiline"),

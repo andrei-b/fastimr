@@ -6,7 +6,7 @@ import string
 import numpy as np
 from PIL import Image, ImageOps
 
-from ._engine import COMMANDS, probabilities
+from ._engine import COMMANDS, probabilities, session
 
 GLYPHS = string.ascii_letters + string.digits + "+-=()<>≤≥≠×αβγδθλμπσφωΔΩ"
 SCRIPTS = string.digits + "ijkmn"
@@ -144,12 +144,7 @@ def validate(ids, peaks, *, fragment):
 
 class LineReader:
     def __init__(self, path, *, symbols=SYMBOLS):
-        import onnxruntime as ort
-
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 2
-        options.inter_op_num_threads = 1
-        self.session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+        self.session = session(path)
         if self.session.get_modelmeta().custom_metadata_map.get("symbols") != " ".join(symbols):
             raise ValueError("Incompatible FastIMR line vocabulary")
 

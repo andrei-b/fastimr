@@ -348,18 +348,51 @@ class InlineReader:
         self.script = _engine.Reader(models / "inline-book-paired.onnx")
         self.expression = ExpressionReader(models / "expression.onnx", self.script)
 
+    def _pitch_score(self, gray, pitches):
+        """Return the weaker of the two best math scores at distinct sizes."""
+        views = [prepare_inline(gray.resize((round(gray.width*h/gray.height), h),
+                                            Image.Resampling.BILINEAR)) for h in pitches]
+        if not all(views):
+            return 0.
+        results = self.script.read([view.pixels for view in views])
+        return sorted(answer["math"] for answer in results)[-2]
+
+    def _retry_differential(self, item, result, book):
+        """Give a book-supported differential the same two-view math check."""
+        image = item.expression[0]
+        if (image is None or result["math"] < .50 or image.height < 30
+                or not .70*image.height <= image.width <= 2.5*image.height):
+            return
+        match = book.recognize(image)
+        if not match or match[1] < .96:
+            return
+        text, confidence = match
+        if not re.fullmatch(r"(?:d|\\(?:partial|Delta|nabla)\s*)(?:[A-Za-z]|\\[a-zA-Z]+)[.,;]?", text):
+            return
+        score = self._pitch_score(ImageOps.autocontrast(image), (12, 16, 24, 36))
+        if score >= _engine.MATH_THRESHOLD:
+            result.update(math=score, readings=[{"text": text, "confidence": confidence}])
+
     def _retry_print(self, item, result):
         # Grey paper and white page masks can depress the script model's
         # math score. Retry the *gate* only for complete, structured print,
         # and require both binarizations to pass it independently.
         image = item.expression[0]
-        if image is None or result["math"] < .02 or image.width < 1.3*image.height:
+        if image is None or result["math"] < .02:
             return
-        printed = self.verifier.printed(image)
+        if image.width < 1.3*image.height and (image.width < .70*image.height or result["math"] < .20):
+            return
+        # Inspect the complete candidate here. No reading is returned until
+        # two fresh views have passed the same gate as the original.
+        printed = self.verifier.printed(image, gated=True)
         if not printed or printed[1] < .90:
             return
         text, confidence = printed
-        if not (text.count("_") >= 2 or "(" in text or "!" in text
+        compact = (confidence >= .975 and result["math"] >= .25 and
+                   ("_" in text or "^" in text or r"\infty" in text
+                    or re.fullmatch(r"[a-zA-Z][+<>=]\d{1,2}[.,;]?", text)))
+        if not (compact or text.count("_") + text.count("^") >= 2 or "(" in text or "!" in text
+                or r"\operatorname{" in text or (r"\{" in text and r"\}" in text)
                 or text.count(",") >= 2 or text.count("\\") >= 3):
             return
         gray = ImageOps.autocontrast(image)
@@ -378,15 +411,12 @@ class InlineReader:
         score = min(scores)
         if (score < _engine.MATH_THRESHOLD and image.height >= 30 and confidence >= .96
                 and result["math"] >= .50):
-            views = [prepare_inline(gray.resize((round(image.width*h/image.height), h),
-                                                Image.Resampling.BILINEAR)) for h in (16, 24)]
-            if all(views):
-                results = self.script.read([view.pixels for view in views])
-                score = min(answer["math"] for answer in results)
+            pitches = (12, 16, 24, 36) if compact else (16, 24)
+            score = self._pitch_score(gray, pitches)
         if score >= _engine.MATH_THRESHOLD:
             result.update(math=score, readings=[{"text": text, "confidence": confidence}])
 
-    def read(self, batch):
+    def read(self, batch, *, book=None):
         scripts = self.script.read([item.pixels for item in batch])
         candidates = [item.expression if result["math"] >= _engine.MATH_THRESHOLD else (None, [])
                       for item, result in zip(batch, scripts, strict=True)]
@@ -449,14 +479,26 @@ class InlineReader:
         for item, result in zip(batch, scripts, strict=True):
             if result["math"] < _engine.MATH_THRESHOLD:
                 self._retry_print(item, result)
-                continue
+                if book is None:
+                    continue
+                if result["math"] < _engine.MATH_THRESHOLD:
+                    self._retry_differential(item, result, book)
+                    continue
             readings = result["readings"]
+            if book is not None and (match := book.recognize(item.expression[0])):
+                text, confidence = match
+                result["readings"] = [{"text": text, "confidence": confidence},
+                                      *(r for r in readings if r["text"] != text)]
+                continue
             current = readings[0]["text"] if readings else ""
-            alternatives = ()
-            if readings and readings[0]["confidence"] < .80:
-                alternatives = [r["text"] for r in readings[1:]]
+            # The script and expression decoders can both be confident
+            # about different readings. Keep a strong runner-up available
+            # for independent verification against the segmented print.
+            alternatives = [r["text"] for r in readings[1:]
+                            if readings[0]["confidence"] < .80 or r["confidence"] >= .78]
             printed = self.verifier.printed(item.expression[0], current, gated=True,
-                                            alternatives=alternatives)
+                                            alternatives=alternatives,
+                                            original_confidence=readings[0]["confidence"] if readings else 1.)
             if printed:
                 text, confidence = printed
                 result["readings"] = [{"text": text, "confidence": confidence},

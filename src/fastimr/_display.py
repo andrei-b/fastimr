@@ -1,5 +1,6 @@
 """Segment a nested expression or a bracketed matrix into horizontal CTC fragments."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import re
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -11,6 +12,10 @@ from . import _line, _selector, _special
 class Layout:
     tokens: list[str | _line.Crop]
     is_matrix: bool
+    gray: np.ndarray | None = field(default=None, repr=False, compare=False)
+    equalities: int = 0
+    evaluation: bool = False
+    inequalities: tuple[str, ...] = ()
 
 
 @dataclass(eq=False)
@@ -288,7 +293,7 @@ def expression(gray, marks, depth=0):
     return tokens
 
 
-def prepare(image):
+def prepare(image, *, equation_rows=False):
     gray = ImageOps.autocontrast(image.convert("L"))
     box = gray.point(lambda v: 255 if v < 190 else 0).getbbox()
     if not box:
@@ -314,8 +319,22 @@ def prepare(image):
     else:
         tokens = [part if isinstance(part, str) else fragment(gray, part) for part in grid]
     if not tokens or any(t is None for t in tokens):
-        return None
-    return Layout(tokens, is_matrix=grid is not None)
+        # A broken rule or an offset limit need not have an ordinary
+        # sequence of line fragments. Keep only plausible 2D layouts.
+        from . import _print_fields
+        if not _print_fields.stacked(marks):
+            # Only a caller that has located isolated equation rows can
+            # request these. Never flatten a detected two-dimensional field.
+            if equation_rows:
+                count, evaluation = _print_fields.equation_axes(marks, h, w)
+                if count:
+                    return Layout([], is_matrix=False, gray=gray, equalities=count, evaluation=evaluation)
+                if signs := _print_fields.inequalities(marks, h, w):
+                    return Layout([], is_matrix=False, gray=gray, inequalities=signs)
+            return None
+        grid = None
+        tokens = []
+    return Layout(tokens, is_matrix=grid is not None, gray=gray)
 
 
 def assemble(layout, readings):
@@ -349,6 +368,83 @@ def assemble(layout, readings):
     return latex, min(scores)
 
 
+def _prefer_print(current, latex, score, votes):
+    """Resolve disagreements between a CTC field and the segmented type."""
+    original, confidence = current
+    if votes < 2 or score < .94 or original == latex:
+        return False
+    # A sequence trained on fragments often folds capitals to lowercase.
+    # The print reader sees each letter at its own aspect ratio. Preserve
+    # the complete structure, commands, indices and ambiguous round O's.
+    if len(original) == len(latex):
+        diff = [(a, b) for a, b in zip(original, latex, strict=True) if a != b]
+        if (len(diff) <= 3 and all(b.isupper() and b != "O" and (a.upper() == b or (a, b) == ("0", "Q"))
+                                   for a, b in diff)
+                and re.findall(r"\\[a-zA-Z]+", original) == re.findall(r"\\[a-zA-Z]+", latex)):
+            return True
+    if votes < 3 or score < max(.97, confidence+.01):
+        return False
+    # The horizontal vocabulary misses primes and accents. Require
+    # agreement on the stacked fields and relations. An accent must
+    # have a clear margin over the original or recur in several places.
+    derivative = latex.count("'") > original.count("'") and r"\prime" not in original
+    bars = latex.count(r"\bar{")
+    accented = (bars and r"\bar" not in original and r"\overline" not in original
+                and score >= confidence+(.05 if bars >= 2 else .12))
+    structure = r"\\(?:frac|sqrt|sum|lim|int)\b|[=<>]"
+    if (derivative or accented) and re.findall(structure, original) == re.findall(structure, latex):
+        return True
+    # A damaged index can open at its top or bottom. Check a recurring
+    # digit on another base without changing the level or any other ink.
+    if score >= .99 and len(original) == len(latex):
+        for digit in re.finditer(r"_\{\d\}", latex):
+            i = digit.start()+2
+            if (latex.count(digit[0]) >= 2 and original[i].isalpha()
+                    and original[:i]+latex[i]+original[i+1:] == latex):
+                return True
+    return False
+
+
+def _confirm_fields(latex, tokens, entries):
+    """Use reliable CTC fields even when a different field failed.
+
+    Walk both layouts in lockstep. Only allow a single visually ambiguous
+    glyph in an otherwise identical field. A different structure, e.g.
+    a fraction raised to script level, invalidates the entire alignment.
+    """
+    offset = 0
+    parts = []
+    readings = iter(entries)
+    for i, token in enumerate(tokens):
+        if isinstance(token, str):
+            if not latex.startswith(token, offset):
+                return latex
+            parts.append(token)
+            offset += len(token)
+            continue
+        end = len(latex)
+        if i+1 < len(tokens):
+            delimiter = tokens[i+1]
+            if not isinstance(delimiter, str):
+                return latex
+            end = latex.find(delimiter, offset)
+            # A limit or numerator may contain its own script braces.
+            if delimiter == "}":
+                while end >= 0 and latex.count("{", offset, end) > latex.count("}", offset, end):
+                    end = latex.find("}", end+1)
+            if end <= offset:
+                return latex
+        value = latex[offset:end]
+        candidate, retry = next(readings)
+        if candidate and not retry and candidate[1] >= .90 and len(candidate[0]) == len(value):
+            diff = [(a, b) for a, b in zip(value, candidate[0], strict=True) if a != b]
+            if len(diff) == 1 and diff[0] in (("o", "0"), ("I", "1"), ("w", "W")):
+                value = candidate[0]
+        parts.append(value)
+        offset = end
+    return "".join(parts) if offset == len(latex) else latex
+
+
 class DisplayReader:
     def __init__(self, path):
         self.model = _line.LineReader(path)
@@ -358,6 +454,51 @@ class DisplayReader:
         self.selector = _selector.Selector(path.with_name("display-selector.json"))
         self.cells_path = path.with_name("cells.onnx")
         self.cells = None
+        self.printed = None
+
+    def _scan(self, layout, entries, current, book):
+        from . import _print, _print_layout
+        if self.printed is None:
+            self.printed = _print.PrintReader()
+        if layout.equalities or layout.inequalities:
+            return self._equation(layout, book)
+        parser = _print_layout.Parser(layout.gray, self.printed, book=book)
+        recovered = parser.recognize(allow_continuation=True)
+        if recovered:
+            latex, score, votes = recovered
+            # A horizontal decoder has no way to place a stacked
+            # exponent. Otherwise preserve accepted fragment readings.
+            raised = latex.count(r"\frac{") > 0 and any(
+                pattern in latex for pattern in (r"^{\frac{", r"^{-\frac{", r"^{+\frac{"))
+            if score >= (.80 if votes >= 2 else .92) and (
+                    not current or raised and score >= .92 or _prefer_print(current, latex, score, votes)):
+                if not layout.is_matrix:
+                    latex = _confirm_fields(latex, layout.tokens, entries)
+                return latex, float(score)
+        return current
+
+    def _equation(self, layout, book):
+        """Check the complete printed row against the physical relations."""
+        # A strip of paper on both sides makes a terminal prime or dot
+        # distinct from an edge clipped by the page segmenter.
+        image = ImageOps.expand(Image.fromarray(layout.gray), 2, 255)
+        reading = self.printed.read(image)
+        if book is not None:
+            local = self.printed.read(image, book)
+            # Use a book's baseline measurements for ambiguous indices.
+            # Keep strongly supported letter case in the original print.
+            if local and (not reading or local[1] >= reading[1]-.02 and
+                          not (reading[1] >= .95 and reading[0].lower() == local[0].lower())):
+                reading = local
+        if not reading:
+            return None
+        latex, score = reading
+        if (score < .91 or latex.count("=") != layout.equalities
+                or layout.inequalities and tuple(re.findall(r"[<>]|\\[lg]eq(?![A-Za-z])", latex)) != layout.inequalities
+                or layout.evaluation and "|_{" not in latex
+                or any(c in latex for c in (r"\lim", r"\sum", r"\int", r"\frac", r"\sqrt"))):
+            return None
+        return latex, float(score)
 
     def read_fragments(self, crops, matrix):
         if matrix:
@@ -396,7 +537,7 @@ class DisplayReader:
             if any(not entry or entry[1] < .9999 for entry, _ in entries):
                 self.special.formula.display(tokens, entries, positions)
 
-    def read(self, layouts):
+    def read(self, layouts, *, book=None):
         # A matrix can have dozens of fragments. Keep batches bounded, and
         # only load the cell model when a grid has actually been detected.
         results = [None] * len(layouts)
@@ -421,6 +562,10 @@ class DisplayReader:
                 # When a rejected fragment is recovered, require confidence
                 # across the entire layout before displacing a fallback OCR.
                 if result and result[1] < .95 and any(retry for _, retry in entries):
-                    continue
+                    result = None
+                layout = layouts[i]
+                if layout.gray is not None and (not result or not matrix and (
+                        result[1] < .9999 or r"\frac{" in result[0] and "^{" not in result[0])):
+                    result = self._scan(layout, entries, result, book)
                 results[i] = result
         return results
