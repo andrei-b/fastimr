@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from fastimr import Reader, _alphabet, _expression, _notation, _print, _print_choice, _print_segments
 
@@ -1034,6 +1034,28 @@ class PrintTests(unittest.TestCase):
                          ("bar", (0, 0, 27, 4), (2, 7, 22, 34)))
         ink[6, 2:22] = 255
         self.assertIsNone(_print_segments._bands(ink, (0, 0, 27, 34)))
+
+    def test_circumflex_above_an_operand_requires_two_feet_and_a_peak(self):
+        im = Image.new("L", (20, 40))
+        draw = ImageDraw.Draw(im)
+        draw.line([(5, 7), (11, 0), (17, 7)], fill=255, width=3)
+        draw.rectangle((0, 12, 19, 39), fill=255)
+        box = (0, 0, 20, 40)
+        ink = np.array(im)
+        kind, upper, lower = _print_segments._bands(ink, box)
+        self.assertEqual(kind, "hat")
+        base = np.zeros(len(_print.LABELS))
+        base[_print.LABELS.index("y")] = 1.
+        data = {part: (base, None) for part in (upper, lower, box)}
+        self.assertEqual(_print._stacked(None, ink, [(box,)], data)[box],
+                         (r"\hat{y}", 1., lower))
+        # A broken bar, a single diagonal, and a dot do not qualify.
+        for mark in (((4, 4), (16, 4)), ((4, 7), (13, 0)), ((9, 3), (10, 4))):
+            draw.rectangle((0, 0, 19, 11), fill=0)
+            draw.line(mark, fill=255, width=3)
+            draw.point((10, 5), fill=0)
+            parts = _print_segments._bands(np.array(im), box)
+            self.assertTrue(parts is None or parts[0] != "hat")
 
     def test_nested_index_and_adjacent_superscript(self):
         boxes = [(2, 3, 21, 31), (23, 25, 41, 37), (42, 33, 48, 42), (49, 3, 60, 19)]

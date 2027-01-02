@@ -979,8 +979,21 @@ def _bands(ink, box):
     if (height >= 20 and .29*height < b-a < .5*height and d-c >= .5*height
             and len(up) >= .6*len(low) and mask[a:b].mean() < .34):
         return "fragment", upper, lower
-    if (b-a > .22*height or c-b < max(2, round(.09*height)) or d-c < .46*height
-            or len(low) < .68*width or len(low) < .43*(d-c) or height < 13):
+    if d-c < .46*height or len(low) < .68*width or len(low) < .43*(d-c) or height < 13:
+        return
+    # A small circumflex often has the same width as an overbar. Look
+    # for the two feet and the gap under its peak before testing bars.
+    if (4 <= b-a <= .27*height and c-b >= max(2, round(.06*height))
+            and len(up) >= max(b-a, .42*len(low))
+            and abs(up[0]+up[-1]-low[0]-low[-1]) <= .44*width):
+        from ._marks import similarity
+        mark = ink[y+a:y+b, upper[0]:upper[2]]
+        feet = (mark[-max(1, (b-a)//3):] > 80).any(0)
+        third = len(feet)//3
+        if (feet[:third].any() and feet[-third:].any() and not feet[len(feet)//2]
+                and similarity(mark, "hat") >= .82):
+            return "hat", upper, lower
+    if b-a > .22*height or c-b < max(2, round(.09*height)):
         return
     if len(up) >= max(1.70*(b-a), .41*len(low)):
         return "bar", upper, lower

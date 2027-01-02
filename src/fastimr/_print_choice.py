@@ -12,7 +12,7 @@ _STYLE = re.compile(r"\\math(?:bb|cal|frak)\{[a-zA-Z]\}")
 _GREEK = re.compile(r"\\(?:" + "|".join(sorted(x[1:] for x in _notation.GREEK)) + r")(?![a-zA-Z])")
 _RELATION = re.compile(r"[<>]|\\(?:[gl]eq|neq|equiv|in|notin|to|subset|supset|ll|gg|leftarrow|"
                        r"hook(?:left|right)arrow|Leftarrow|Leftrightarrow)(?![a-zA-Z])")
-_DISTINCT = re.compile(r"\\(?:[lc]dots|to|longrightarrow|rightarrow|ast|simeq|bar|dot|overline|infty)"
+_DISTINCT = re.compile(r"\\(?:[lc]dots|to|longrightarrow|rightarrow|ast|simeq|hat|bar|dot|overline|infty)"
                        r"(?![a-zA-Z])|\\\{.+\\\}")
 _FUNCTION = re.compile(r"\\(?:" + "|".join(sorted(_notation.FUNCTIONS)) + r")(?![a-zA-Z])"
                        r"|\\operatorname\{(?:" + "|".join(sorted(_notation._OPERATOR_NAMES)) + r")\}")
@@ -118,6 +118,13 @@ def verify_symbols(original, text, score, confidence):
     old = _SYMBOL.findall(_SPACING.sub("", original))
     new = _SYMBOL.findall(text)
     if score >= .98 and confidence < .99 and _short_operands(old, new):
+        return True
+    # A blackboard-bold set name is normally protected. It need not
+    # prevent a second look at a confusable variable on the other side
+    # of the relation when the entire rest of the reading agrees.
+    if (score >= .98 and confidence < .90 and len(new) >= 3 and new[1] == r"\in"
+            and old[1:] == new[1:] and (old[0], new[0]) in
+            ((r"\chi", "x"), (r"\mathcal{Y}", "y"))):
         return True
     if _SPECIALIZED.search(original):
         return False

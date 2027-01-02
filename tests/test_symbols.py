@@ -8,6 +8,18 @@ from fastimr import InlineVerifier, _alphabet, _print, _print_choice, _variants
 
 
 class SymbolTests(unittest.TestCase):
+    def test_membership_keeps_the_set_when_rechecking_a_weak_variable(self):
+        verify = _print_choice.verify_symbols
+        for symbol, letter in ((r"\chi", "x"), (r"\mathcal{Y}", "y")):
+            suffix = r"\in\mathbb{R}^{n}."
+            old, new = symbol + suffix, letter + suffix
+            self.assertTrue(verify(old, new, .99, .82))
+            self.assertFalse(verify(old, new, .96, .82))
+            self.assertFalse(verify(old, new, .99, .96))
+            self.assertFalse(verify(old, new.replace("R", "Z"), .99, .82))
+            self.assertFalse(verify(old, new.replace("^{n}", ""), .99, .82))
+            self.assertFalse(verify(old, new[:-1], .99, .82))
+
     def test_short_operands_need_the_same_operator(self):
         verify = _print_choice.verify_symbols
         for old, new in (("x+", "x+y"), (r"x+_{\mathcal{Y}}", "x+y"), ("x+_{y}", "x+y"),
