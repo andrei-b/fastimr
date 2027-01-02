@@ -32,6 +32,7 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual(result.latex, latex)
             self.assertTrue(0.9 <= result.math_score <= 1)
             self.assertTrue(0 <= result.confidence <= 1)
+            self.assertTrue(0 < result.review_confidence < 1)
 
     def test_batch_boundary_and_skipped_crops(self):
         self.assertEqual(self.reader.recognize_many([]), [])
@@ -59,6 +60,7 @@ class ReaderTests(unittest.TestCase):
             output = subprocess.check_output([sys.executable, "-m", "fastimr", image, blank])
             first, second = json.loads(output)
             self.assertEqual(first["latex"], "x^{2}")
+            self.assertEqual(first["review_confidence"], self.reader.recognize(self.square).review_confidence)
             self.assertIsInstance(first["alternatives"], list)
             self.assertIsNone(second)
 

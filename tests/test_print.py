@@ -24,6 +24,23 @@ class PrintTests(unittest.TestCase):
         ink[53:60, 118:121] = 255
         np.testing.assert_array_equal(_print_segments._interline(ink), ink[14:50])
 
+    def test_paired_quotes_need_opposite_bowls_above_the_expression(self):
+        ink = np.zeros((60, 220), np.uint8)
+        ink[7:21, 7:10] = 255
+        ink[16:23, 7:17] = 255
+        ink[20:51, 35:65] = ink[20:51, 88:118] = ink[20:51, 143:173] = 255
+        self.assertIsNone(_print_segments._quoted_span(ink))
+        left = ink[7:23, 7:17].copy()
+        ink[7:23, 195:205] = left
+        self.assertIsNone(_print_segments._quoted_span(ink))
+        ink[7:23, 195:205] = left[::-1, ::-1]
+        self.assertEqual(_print_segments._quoted_span(ink), (34, 174))
+        ink[23:50, 7:10] = 255
+        self.assertIsNone(_print_segments._quoted_span(ink))
+        ink[:, :19] = ink[:, 190:] = 0
+        ink[7:23, 7:13] = ink[7:23, 195:201] = 255
+        self.assertIsNone(_print_segments._quoted_span(ink))
+
     def test_corner_ink_requires_a_clear_gap_in_both_directions(self):
         for x, y, keep in [(1, 1, False), (25, 1, True), (1, 8, True)]:
             gray = np.full((60, 160), 255, np.uint8)
@@ -161,6 +178,23 @@ class PrintTests(unittest.TestCase):
             _print._short_letter(labels, [1.]*5, [""]*5, boxes, {boxes[3]: (row, None)}, set())
             self.assertEqual(labels[3], expected)
 
+    def test_fractional_exponents_need_a_raised_slash_and_denominator(self):
+        for text, boxes, expected in [
+                ("n1/q,", [(3, 14, 27, 36), (31, 3, 39, 23), (48, 3, 57, 29),
+                           (58, 8, 72, 29), (73, 29, 82, 46)], "n^{1/q},"),
+                ("n-p/q", [(2, 14, 26, 36), (34, 10, 52, 14), (57, 7, 75, 27),
+                           (83, 2, 91, 26), (93, 7, 108, 29)], "n^{-p/q}")]:
+            labels = list(text)
+            height = max(b[3] for b in boxes)-1
+            levels = _notation.roles(labels, boxes, 2, height)
+            self.assertEqual(_notation.compose(labels, levels, boxes, 2, height), expected)
+            for idx in (text.index("/"), text.index("q")):
+                lower = boxes.copy()
+                x, y, r, b = lower[idx]
+                lower[idx] = x, y+9, r, b+9
+                levels = _notation.roles(labels, lower, 2, max(t[3] for t in lower)-1)
+                self.assertEqual(levels[text.index("q")], "")
+
     def test_a_raised_group_preserves_the_powers_of_its_terms(self):
         labels = list("e-(x2+y2)")
         boxes = [(2, 20, 17, 40), (19, 16, 38, 19), (41, 5, 47, 28), (50, 10, 64, 25),
@@ -292,6 +326,25 @@ class PrintTests(unittest.TestCase):
         # A wide connected stroke is not a bridge.
         mask[12:22, 23:32] = True
         self.assertIsNone(_print_segments._touching_index(mask, _print_segments._islands(mask)))
+
+    def test_a_touching_letter_power_needs_a_clear_split_and_a_rise(self):
+        def vote(label, score=1.):
+            scores = np.zeros(len(_print.LABELS))
+            scores[_print.LABELS.index(label)] = score
+            return scores, None
+
+        ink = np.zeros((28, 112), np.uint8)
+        whole, base = (0, 0, 40, 28), (0, 6, 25, 28)
+        sign, arg = (51, 11, 81, 23), (87, 6, 112, 28)
+        for letter, bottom, score, expected in [("q", 20, .999, True), ("a", 19, .996, True),
+                                                 ("q", 20, .75, False), ("q", 23, .999, False)]:
+            power = (25, 0, 40, bottom)
+            data = {whole: vote(_notation.OTHER), base: vote("x"), power: vote(letter, score),
+                    sign: vote("="), arg: vote("n")}
+            views = {(whole, sign, arg): {120}}
+            with patch.object(_print, "_cuts", return_value=[(base, power)]):
+                _print._unjoin(None, ink, views, data)
+            self.assertEqual((base, power, sign, arg) in views, expected)
 
     def test_only_a_raised_asterisk_can_be_cut_from_a_letter(self):
         def votes(label, p=1.):
@@ -550,6 +603,28 @@ class PrintTests(unittest.TestCase):
                      (52, drop, 63, 25+drop), (68, 5+drop, 80, 22+drop)]
             roles = _notation.roles(labels, boxes, 0, 36+drop)
             self.assertEqual(_notation.compose(labels, roles, boxes, 0, 36+drop), expected)
+
+    def test_fractional_powers_with_letters_respect_the_delimiter_baseline(self):
+        labels = list("(u+k)m/n")
+        for drop, expected in ((0, "(u+k)^{m/n}"), (10, "(u+k)m/n")):
+            boxes = [(1, 4, 12, 47), (15, 15, 40, 36), (49, 10, 78, 40), (88, 3, 110, 36),
+                     (113, 5, 123, 47), (126, 10+drop, 142, 29+drop), (144, 6+drop, 151, 29+drop),
+                     (153, 10+drop, 167, 30+drop)]
+            roles = _notation.roles(labels, boxes, 3, 44)
+            self.assertEqual(_notation.compose(labels, roles, boxes, 3, 44), expected)
+
+    def test_raised_ratio_with_a_greek_denominator(self):
+        labels = ["x", "p", "/", r"\alpha", ","]
+        boxes = [(3, 14, 27, 35), (28, 7, 44, 28), (46, 3, 54, 28), (55, 8, 68, 28), (71, 30, 79, 43)]
+        roles = _notation.roles(labels, boxes, 3, 40)
+        self.assertEqual(_notation.compose(labels, roles, boxes, 3, 40), r"x^{p/\alpha},")
+        labels[3] = "0"
+        self.assertNotEqual(_notation.roles(labels, boxes, 3, 40)[2], "^")
+
+    def test_faint_rising_stroke_has_to_be_inside_a_run(self):
+        boxes = [(1, 7, 17, 28), (19, 19, 21, 27), (22, 3, 27, 17), (28, 8, 41, 28)]
+        self.assertIn((1, 2, (19, 3, 27, 28), "/"), list(_print._broken_type(boxes)))
+        self.assertFalse(any(cut[-1] == "/" for cut in _print._broken_type(boxes[:3])))
 
     def test_single_missing_operand_requires_an_intact_left_side(self):
         self.assertTrue(_print_choice.accept("x=", "x=1", .98, gated=True))
@@ -1265,6 +1340,26 @@ class PrintTests(unittest.TestCase):
                 reader._retry_print(item, result)
             self.assertEqual(bool(result["readings"]), accepted)
             self.assertEqual(result["math"], min(scores) if accepted else .6)
+
+    def test_book_greek_index_needs_confirmation_and_two_passing_math_scores(self):
+        reader = Reader()._reader
+        image = Image.new("L", (44, 32), 255)
+        image.paste(0, (3, 3, 22, 24))
+        image.paste(0, (24, 15, 41, 30))
+        item = _expression.prepare_inline(image)
+        for label, gate, confirm, second, accepted in [
+                (r"\beta_{n}", .38, .95, .98, True), ("B_{n}", .38, .95, .98, False),
+                (r"\beta_{n}", .24, .95, .98, False), (r"\beta_{n}", .38, .90, .98, False),
+                (r"\beta_{n}", .38, .95, .65, False)]:
+            result = {"math": gate, "readings": []}
+            book = Mock()
+            book.recognize.return_value = (label, .95)
+            with patch.object(reader.verifier, "printed", return_value=None), \
+                    patch.object(reader.verifier, "_confirm", return_value=confirm), \
+                    patch.object(reader.script, "read", return_value=[{"math": .99}, {"math": second}]):
+                reader._retry_print(item, result, book)
+            self.assertEqual(bool(result["readings"]), accepted)
+            self.assertEqual(result["math"], second if accepted else gate)
 
     def test_book_differential_needs_a_close_match_and_two_passing_math_scores(self):
         reader = Reader()._reader

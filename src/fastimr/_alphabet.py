@@ -17,6 +17,10 @@ _CALL = re.compile(r"([a-zA-Z]{1,2})([_^]\{[a-zA-Z0-9]\}[a-zA-Z]?)?\(([a-zA-Z0-9
 _BINARY = re.compile(r"([a-zA-Z0-9])([+=])([a-zA-Z0-9])")
 _RELATION = re.compile(r"([a-zA-Z0-9]) ?(\\(?:in|leq|geq|times)) ([a-zA-Z0-9])")
 _PRIME = re.compile(r"([a-zA-Z])'")
+_FACTOR = r"(?:[a-zA-Z]|\\[a-zA-Z]+)"
+_CALCULUS = re.compile(r"\\(?:partial|nabla)(?![a-zA-Z])\s*" + _FACTOR
+                       + r"[.,;]?|\\int(?![a-zA-Z])(?:[_^]\{[a-zA-Z0-9]\}){0,2}\s*"
+                       + _FACTOR + r"?(?:d" + _FACTOR + r")?[.,;]?")
 
 
 def _styled(label):
@@ -111,6 +115,7 @@ class InlineVerifier:
         self.model = None
         self._marks = None
         self._print = None
+        self._special = None
         self._detail = None
         self.indices = _indices.IndexReader()
         self.letters = _letters.LetterReader()
@@ -122,6 +127,121 @@ class InlineVerifier:
             self._marks = MarkReader(self)
         return self._marks.read(image, original)
 
+    def symbol(self, image):
+        """Check one pre-segmented suspect mark, never a word or a formula.
+
+        The caller must rule out addresses, prices and section references
+        in context. A currency or section sign in the ink vetoes a match.
+        """
+        from . import _notation, _print, _print_segments, _variants
+
+        ink = _print_segments._normalize(image)
+        if ink is None:
+            return None
+        views = []
+        for threshold in (65, 145):
+            mask = ink > threshold
+            rows, cols = np.nonzero(mask)
+            if not len(rows):
+                return None
+            left, right = cols.min(), cols.max()+1
+            top, bottom = rows.min(), rows.max()+1
+            h, w = bottom-top, right-left
+            if h < 9 or w < 5 or not .23*h <= w <= 2.2*h:
+                return None
+            # Fine hairlines of letters such as a, P and Q can disappear
+            # in the darker view. Require a single intact silhouette in
+            # the light view and agreement of all three classifications.
+            area = mask[top:bottom, left:right]
+            if not views and not (area.any(axis=0).all() and area.any(axis=1).all()):
+                return None
+            views.append(ink[top:bottom, left:right])
+        views.append(np.where(views[0] > 100, 255, 0).astype(np.uint8))
+        if self._print is None:
+            self._print = _print.PrintReader()
+        scores, _ = self._print.model.predict(views)
+        index = scores[0].argmax()
+        confidence = float(scores[:, index].min())
+        text = _print.LABELS[index]
+        if (confidence < .97 or not (_notation._letter(text)
+                or text in (r"\partial", r"\int", r"\infty", r"\in", r"\notin", r"\nabla",
+                            r"\sum", r"\prod", r"\times", r"\pm", r"\subset", r"\supset"))):
+            return None
+        variants = self._print.variants.predict(views, protect_prose=True)
+        if not variants:
+            return None
+        # A lunate epsilon can have the same three strokes as a set
+        # relation. Leave it for the surrounding expression to resolve.
+        if text == r"\in" and any(s in "εϵ" and p >= .65 for s, p in variants):
+            return None
+        if text in ("x", "X", "y", "Y", r"\chi"):
+            styled = _variants.variant(text, *variants[0])
+            if styled and all(_variants.variant(text, *v) == styled for v in variants[1:]):
+                text = styled
+            else:
+                text = _variants.confirmed_weight(text, variants) or text
+        return text, confidence
+
+    def confirm_symbol(self, image, original, confidence):
+        """Check a weak one-symbol reading after the caller's math gate."""
+        from . import _notation
+
+        if (image is None or confidence >= .95 or not original
+                or not (original in _notation.GREEK or original == r"\partial"
+                        or len(original) == 1 and original.isalnum())):
+            return None
+        match = self.symbol(image)
+        if not match or match[1] < .98 or not _notation._letter(match[0]):
+            return None
+        # A narrow stroke can be intermittent at the original resolution.
+        # Re-segment at a second pitch before overriding a sequence reading.
+        size = round(1.35*image.width), round(1.35*image.height)
+        other = self.symbol(image.resize(size, Image.Resampling.LANCZOS))
+        if other and other[0] == match[0] and other[1] >= .98:
+            return match[0], min(match[1], other[1])
+        return None
+
+    def _confirm(self, image, text, *, scale=None):
+        """Repeat the segmentation at a different scan pitch."""
+        height = round(image.height * (scale or (.63 if image.height >= 35 else 1.55)))
+        if not 10 <= height <= 180:
+            return 0.
+        width = round(image.width * height / image.height)
+        if not 6 <= width <= 1800:
+            return 0.
+        view = image.convert("L").resize((width, height), Image.Resampling.LANCZOS)
+        other = self._print._vote(view, None)
+        return other[1] if other and other[0] == text else 0.
+
+    def _calculus(self, image, text, score):
+        """Check a compact operator using the independent symbol network."""
+        if score < .94 or not _CALCULUS.fullmatch(text):
+            return None
+        from . import _print_segments, _special
+
+        ink = _print_segments._normalize(image)
+        if ink is None:
+            return None
+        boxes = next(iter(_print_segments._views(ink)), ())
+        if len(boxes) < 2:
+            return None
+        x, y, r, b = boxes[0]
+        if b-y < 10 or b-y < .64*(max(v[3] for v in boxes) - min(v[1] for v in boxes)):
+            return None
+        if self._special is None:
+            self._special = _special.SpecialReader(Path(__file__).with_name("models"))
+        (sign, support), = self._special.classify([ink[y:b, x:r]])
+        if sign not in "∂∫∇" or not text.startswith(_special.tex(sign)) or support < .96:
+            return None
+        confirmation = self._confirm(image, text)
+        if confirmation < .90 and score >= .98 and image.height >= 35:
+            # Shrinking an already thin operator can change the measured
+            # baseline. Recheck the contour at a higher pitch instead.
+            confirmation = self._confirm(image, text, scale=1.3)
+        if confirmation >= .90:
+            return text, min(score, support, confirmation)
+        return None
+
     def printed(self, image, original="", *, gated=False, alternatives=(), sequence=False,
                 original_confidence=1.):
         """Offer a complete print reading when it adds reliable structure.
@@ -132,15 +252,26 @@ class InlineVerifier:
         Supply original_confidence only for the corresponding model reading.
         """
         from ._print import PrintReader
-        from ._print_choice import accept
+        from ._print_choice import accept, verify_symbols
 
         if self._print is None:
             self._print = PrintReader()
         result = self._print.read(image, hint=original if gated or sequence else "")
+        if (result and result[0] != original and _CALCULUS.fullmatch(result[0])
+                and not re.search(r"\\(?:frac|sqrt|math[a-z]+|overline)\{|[=<>]", original)
+                and original.count("_") + original.count("^") <= 1):
+            checked = self._calculus(image, *result)
+            if checked or not original:
+                return checked
         if result and (accept(original, *result, gated=gated, alternatives=alternatives,
                               sequence=sequence, original_confidence=original_confidence)
                        or (gated or sequence) and result[1] >= .98 and _baseline_x(image, original, result[0])):
             return result
+        if (result and (gated or sequence) and verify_symbols(original, *result, original_confidence)
+                and self._confirm(image, result[0]) >= .90):
+            return result
+        if gated and (not result or result[1] < .75):
+            return self.confirm_symbol(image, original, original_confidence)
         return None
 
     def _classify(self, parts):

@@ -15,6 +15,21 @@ _GLYPHS = set(_print.LABELS) - {_notation.OTHER}
 _MARKS = _notation.PUNCT | set(_notation.OPEN) | _notation.CLOSE | _notation.PRIMES | {"!"}
 
 
+def _lost_function(adapted, shared):
+    """Check for a damaged function name between otherwise identical tokens."""
+    old, new = _TOKEN.findall(adapted), _TOKEN.findall(shared)
+    if old == new:
+        return False
+    for i, token in enumerate(new):
+        if not token.startswith("\\") or token[1:] not in _notation.FUNCTIONS:
+            continue
+        end = len(old) - len(new) + i + 1
+        if (2 <= end-i <= len(token) and new[:i] == old[:i] and new[i+1:] == old[end:]
+                and all(c.isdigit() or _notation._letter(c) or c == r"\infty" for c in old[i:end])):
+            return True
+    return False
+
+
 def _tokens(text):
     """Expand only the supported LaTeX grammar, keeping explicit script roles."""
     labels, roles, stack = [], [], [""]
@@ -344,4 +359,16 @@ class BookReader:
 
     def recognize(self, image):
         """Return (LaTeX, similarity) only for spans supported by this book."""
-        return self.reader.read(image, book=self)
+        answer = self.reader.read(image, book=self)
+        if answer and image.width >= 3*image.height and image.height >= 15:
+            # Roman functions can be split into several familiar book
+            # glyphs, e.g. touching c and o into infinity. Defer to the
+            # shared reader if two scan sizes confirm the same function.
+            native = self.reader._vote(image, None)
+            if native and native[1] >= .90 and _lost_function(answer[0], native[0]):
+                h = 24 if image.height >= 30 else 36
+                size = round(image.width*h/image.height), h
+                other = self.reader._vote(image.resize(size, Image.Resampling.LANCZOS), None)
+                if other and other[0] == native[0] and other[1] >= .95:
+                    return None
+        return answer

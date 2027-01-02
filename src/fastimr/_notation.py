@@ -29,7 +29,7 @@ _DESCENDERS = {"f", "g", "j", "p", "q", "y", r"\beta", r"\gamma", r"\mu", r"\phi
 
 
 def _letter(label):
-    return label in _LETTERS or label in GREEK or label.startswith(r"\math")
+    return label in _LETTERS or label in GREEK or label.startswith((r"\math", r"\boldsymbol{"))
 
 
 def _fraction(label):
@@ -110,18 +110,30 @@ def _raised_factor(labels, boxes, start):
 
 
 def _raised_ratio(labels, boxes, i, base):
-    """Distinguish x^(3/2) from x^3 divided by a baseline 2."""
-    if (i+1 >= len(labels) or not labels[i-1].isdigit() or not labels[i+1].isdigit()
-            or labels[i+1] == "0"):
+    """Distinguish x^(p/q) from x^p divided by a baseline q."""
+    if (i+1 >= len(labels) or labels[i] != "/" or labels[i+1] == "0"
+            or not all(c.isdigit() or _letter(c) for c in (labels[i-1], labels[i+1]))):
         return False
     _, y, _, bottom = boxes[base]
     h = bottom-y
     _, top, end, stop = boxes[i-1]
     left, start, right, finish = boxes[i]
     x, t, _, b = boxes[i+1]
-    return (max(stop, b) <= bottom-.27*h and max(top, t) <= y+.05*h
+    # A closing delimiter extends above the x-height and below the
+    # baseline. A full-size slash at its side still reaches the baseline.
+    closing = labels[base] in CLOSE
+    # With a short lowercase base the ascender of 1 and the descender
+    # of q can differ by a third of the x-height. Check that *both*
+    # ends of the denominator are raised, as well as the slash.
+    if (labels[base] in _SHORT_LETTERS and max(top, t) <= y-.13*h
+            and max(stop, b) <= bottom-.22*h and max(abs(stop-b), abs(t-top)) <= .36*h
+            and max(left-end, x-right) <= .46*h and start <= max(top, t)
+            and min(stop, b)-.13*h <= finish <= bottom-.10*h):
+        return True
+    return (max(stop, b) <= bottom-.27*h and max(top, t) <= y+(.22 if closing else .05)*h
             and max(abs(stop-b), abs(t-top)) <= .2*h and max(left-end, x-right) <= .30*h
-            and start <= max(top, t) and finish >= min(stop, b) and finish <= bottom-.16*h)
+            and start <= max(top, t) and min(stop, b)-.09*h <= finish <= bottom-.16*h
+            and (not closing or finish-start <= .77*h))
 
 
 def _short_power(labels, boxes, i):
@@ -212,7 +224,15 @@ def roles(labels, boxes, top, height, *, layout=None, measured=None):
         if base is not None and label == "(" and i > raised_end:
             raised_end = _raised_parentheses(labels, boxes, i, base)
         if base == i-1 and i > raised_end:
-            if label == "-" and _short_power(labels, boxes, i):
+            if (i+2 < len(labels) and labels[i+1] == "/" and x-boxes[base][2] <= .36*height
+                    and _raised_ratio(labels, boxes, i+1, base)):
+                raised_end = i+2
+            elif (label == "-" and i+3 < len(labels) and labels[i+2] == "/"
+                  and x-boxes[base][2] <= .36*height and boxes[i+1][0]-r <= .30*height
+                  and b <= boxes[base][1]+.22*(boxes[base][3]-boxes[base][1])
+                  and _raised_ratio(labels, boxes, i+2, base)):
+                raised_end = i+3
+            elif label == "-" and _short_power(labels, boxes, i):
                 raised_end = i+1
             elif _raised_call(labels, boxes, i):
                 raised_end = i+3
@@ -281,7 +301,13 @@ def roles(labels, boxes, top, height, *, layout=None, measured=None):
                               and max(b, boxes[i+2][3]) <= by+.63*size
                               and abs(boxes[i+2][3]-b) <= .15*size
                               and boxes[i+2][2]-x <= 2.2*size)
-                if not raised_sum:
+                # The exponent following a parenthesized power can
+                # have a descender. Compare it to the inner exponent.
+                raised_pair = (label in _DESCENDERS and base and result[base-1] == "^"
+                               and y <= by+.18*size and b <= by+.62*size
+                               and abs(boxes[base-1][1]-y) <= .1*size
+                               and abs(boxes[base-1][3]-b) <= .1*size)
+                if not (raised_sum or raised_pair):
                     role = ""
             if (role == "_" and prev == "_" and b < boxes[i-1][3]-.12*height
                     and not (i == base+3 and labels[i-1] in _DESCENDERS
@@ -290,7 +316,7 @@ def roles(labels, boxes, top, height, *, layout=None, measured=None):
             # A full-height letter or figure after a descender can share
             # the baseline even when both its top and bottom sit higher.
             if (role == "^" and descender and (label.isdigit() or label in string.ascii_uppercase
-                                               or label in {"b", "d", "h", "k", "l"})
+                                               or label in {"b", "d", "h", "k", "l", r"\delta", r"\theta", r"\lambda"})
                     and b-y >= .90*size and b >= by+.60*size):
                 role = ""
             if role == "_" and label in _DESCENDERS and b-y >= .65*size and y < by+.5*size:
@@ -364,9 +390,16 @@ def roles(labels, boxes, top, height, *, layout=None, measured=None):
                 elif prev == "^" and labels[i-1] == "-" and i == base+2 and _raised_factor(labels, boxes, i-1):
                     role = "^"
             if label in SIGNS:
-                # A sign is only a script when the adjacent script and its
-                # position both support it. An asterisk may stand alone.
-                if label == r"\ast" and b <= top+.57*height:
+                # A terminal plus or minus can mark one side of a domain.
+                # Require a smaller sign on the lower baseline without a
+                # following operand. A binary operation stays on the line.
+                if (label in ("+", "-") and i == base+1 and _letter(labels[base])
+                        and (i+1 == len(labels) or labels[i+1] in PUNCT | CLOSE)
+                        and .26*size <= r-x <= .64*size and 0 <= x-boxes[base][2] <= .38*size
+                        and y+b >= 2*by+1.57*size and b-y <= .57*size
+                        and by+.80*size <= b <= bottom+.33*size):
+                    role = "_"
+                elif label == r"\ast" and (b <= top+.57*height or role == "^" and b <= by+.60*size):
                     role = "^"
                 elif (label == r"\perp" and role == "^" and b <= by+.62*size
                       and (i+1 == len(labels) or labels[i+1] in PUNCT | SIGNS | CLOSE)):
@@ -380,8 +413,11 @@ def roles(labels, boxes, top, height, *, layout=None, measured=None):
                           and _letter(labels[base]) and .36*size <= r-x <= 1.05*size
                           and b-y <= .24*size and y >= by+.82*size
                           and boxes[i+1][3] >= bottom+.15*size
-                          and boxes[i+1][3]-boxes[i+1][1] <= .82*size))
-                      and boxes[i+1][0]-r <= .30*size and x-boxes[base][2] <= .25*size
+                          and (boxes[i+1][3]-boxes[i+1][1] <= .82*size
+                               or labels[base] in _SHORT_LETTERS and boxes[i+1][1] >= by+.43*size
+                               and boxes[i+1][3]-boxes[i+1][1] <= 1.12*size)))
+                      and boxes[i+1][0]-r <= (.44 if labels[base] in _SHORT_LETTERS else .30)*size
+                      and x-boxes[base][2] <= .25*size
                       and abs(y+b-boxes[i+1][1]-boxes[i+1][3]) <= .31*size
                       and _script(boxes[base], boxes[i+1], height, descender, r) == "_"):
                     role = "_"
@@ -413,6 +449,8 @@ def roles(labels, boxes, top, height, *, layout=None, measured=None):
                 elif (label in ("+", "-") and prev == "_" and i+1 < len(labels)
                       and labels[i+1].isdigit() and boxes[i+1][3] > bottom+.06*height
                       and (boxes[i+1][1] >= top+.31*height
+                           or boxes[i+1][1] >= top+.27*height and boxes[i+1][3] >= bottom+.18*height
+                           and abs(boxes[i+1][3]-boxes[i-1][3]) <= .09*height
                            or i >= 3 and labels[i-2] == "," and result[i-2] == "_"
                            and boxes[i+1][1] >= by+.35*size)
                       and y >= top+.35*height
@@ -479,8 +517,9 @@ def roles(labels, boxes, top, height, *, layout=None, measured=None):
 def _index(chars):
     if chars and _fraction(chars[-1]) and (len(chars) == 1 or chars[:-1] in (["-"], ["+"])):
         return True
-    if (len(chars) == 3 and chars[1] == "/" and chars[0].isdigit()
-            and (chars[2].isdigit() or _letter(chars[2]))):
+    if ((len(chars) == 3 or len(chars) == 4 and chars[0] == "-")
+            and chars[-2] == "/" and chars[-1] != "0"
+            and all(c.isdigit() or _letter(c) for c in (chars[-3], chars[-1]))):
         return True
     if len(chars) == 3 and chars[0] == "-" and _letter(chars[1]) and re.fullmatch(r"\^\{\d\}", chars[2]):
         return True
@@ -668,10 +707,59 @@ def _one_sided(labels, levels, boxes, height):
             and (b-y >= .52*height if labels[-1] == "+" else b-y <= .28*height))
 
 
+def _integral(labels, boxes):
+    """Measure an integrand on its own baseline, apart from the tall sign."""
+    x, y, right, bottom = boxes[0]
+    height = bottom-y
+    if height <= 0 or not .15*height <= right-x <= .85*height:
+        return None
+    end = len(labels) - int(labels[-1] in PUNCT)
+    if end < 2 or boxes[1][0]-right > .55*height:
+        return None
+    parts = [labels[0]]
+    limits = set()
+    start = 1
+    while start < end and start <= 2:
+        char = labels[start]
+        left, t, _, b = boxes[start]
+        if (left-right > .30*height or b-t > .55*height
+                or not (_letter(char) or char.isdigit() or char == r"\infty")):
+            break
+        role = "_" if t >= y+.55*height else "^" if b <= y+.44*height else ""
+        if not role:
+            break
+        if role in limits:
+            return None
+        limits.add(role)
+        parts.append(role + "{" + char + "}")
+        start += 1
+    if start < end:
+        # A terminal differential is a separate factor even when the
+        # compositor left no extra space between x and dx.
+        stop = end
+        if end-start >= 2 and labels[end-2] == "d" and labels[end-1] in _DIFFERENTIALS:
+            stop -= 2
+        if stop > start:
+            body = boxes[start:stop]
+            top = min(box[1] for box in body)
+            size = max(box[3] for box in body)-top
+            if not .17*height <= size <= 1.25*height or top >= y+.55*height:
+                return None
+            tokens = labels[start:stop]
+            text = compose(tokens, roles(tokens, body, top, size), body, top, size, field=True)
+            if not text:
+                return None
+            parts.append(text)
+        parts.extend(labels[stop:end])
+    return _special._join(parts + labels[end:])
+
+
 def compose(labels, levels, boxes, top, height, *, field=False):
     """Return LaTeX only when every glyph is accounted for in a complete span."""
     if not labels or levels is None or OTHER in labels or "?" in labels[:-1]:
         return None
+    if labels[0] == r"\int":
+        return _integral(labels, boxes)
     # Require visible separation between script and text baselines. A
     # capital followed by ordinary lowercase text is not an index.
     atoms = labels[:-1] if labels[-1] in PUNCT else labels
@@ -697,8 +785,9 @@ def compose(labels, levels, boxes, top, height, *, field=False):
                  and levels[len(atoms)-1] == "^" and all(c in string.ascii_uppercase for c in atoms[:-1]))
     sequence = len(atoms) >= 3 and len(atoms) % 2 == 1 and all(
         c == "," if i % 2 else _letter(c) for i, c in enumerate(atoms))
-    coefficient = (2 <= len(atoms) <= 3 and atoms[0].isdigit()
-                   and (_letter(atoms[1]) and (len(atoms) == 2 or atoms[1].isupper() and atoms[2].isupper())))
+    coefficient = (2 <= len(atoms) <= 3 and atoms[0].isdigit() and _letter(atoms[1])
+                   and (len(atoms) == 2 or atoms[1].isupper() and atoms[2].isupper()
+                        or atoms[1] in GREEK and _letter(atoms[2])))
     if coefficient and atoms[0] == "0" and boxes[0][3]-boxes[0][1] < .80*height:
         # A lowercase o next to an ascender can be an exact visual
         # match for zero. It supplies no evidence for a coefficient.
@@ -767,7 +856,8 @@ def compose(labels, levels, boxes, top, height, *, field=False):
                 # Named extrema use three upright letters set together
                 # below the base. Keep ordinary three-letter words out.
                 chars = ["\\" + "".join(chars)]
-            if not _index(chars) and not (field and any(c.startswith(r"\frac{") for c in chars)
+            sign = level == "_" and len(chars) == 1 and c in ("+", "-")
+            if not sign and not _index(chars) and not (field and any(c.startswith(r"\frac{") for c in chars)
                                           and all(c.startswith(r"\frac{") or c.isdigit() or c in ("+", "-")
                                                   for c in chars)):
                 return None
@@ -905,7 +995,12 @@ def compose(labels, levels, boxes, top, height, *, field=False):
                 if letters == 2:
                     # Adjacent lowercase factors are also common words.
                     # Require an equation and an independent math cue.
-                    product = (field or i-1 == argument or "=" in labels and ("(" in labels or any(levels)
+                    # A compact binomial may start with a coefficient
+                    # adjoining its variable. Keep plain letter pairs out.
+                    binomial = (i == 1 and len(atoms) == 4 and atoms[1] in "tuvwxyz"
+                                and atoms[2] in ("+", "-") and (_letter(atoms[3]) or atoms[3].isdigit())
+                                and not any(levels))
+                    product = (field or binomial or i-1 == argument or "=" in labels and ("(" in labels or any(levels)
                                or i+1 < len(labels) and labels[i+1] in PRIMES)
                                or r"\|" in stack and labels.count("|") >= 4
                                and any(s in _RELATIONS for s in labels)

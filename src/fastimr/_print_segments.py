@@ -1,6 +1,7 @@
 """Threshold views, connected ink and candidate cuts for printed math."""
 
 import numpy as np
+from PIL import Image
 
 
 def _top_specks(ink):
@@ -74,6 +75,45 @@ def _normalize(image):
     _remove_streak(ink)
     _remove_fragments(ink)
     return ink
+
+
+def _quoted_span(ink):
+    """Locate two opposite, high single quotation marks around an expression."""
+    h, w = ink.shape
+    if h < 20 or w < 1.8*h:
+        return None
+    mask = ink > 80
+    columns = _runs(mask.any(axis=0))
+    if len(columns) < 5:
+        return None
+    start, stop = columns[1][0], columns[-2][1]
+    if start-columns[0][1] < .11*h or columns[-1][0]-stop < .05*h:
+        return None
+    # The bowl of the opening mark is at its foot. The closing mark
+    # should resemble that same impression turned through 180 degrees.
+    # A full-height zeta or a single prime is insufficient evidence.
+    marks, bounds = [], []
+    for i, (x, r) in enumerate((columns[0], columns[-1])):
+        rows = np.flatnonzero(mask[:, x:r].any(axis=1))
+        y, b = int(rows[0]), int(rows[-1]+1)
+        if not (max(6, .17*h) <= b-y <= .44*h and b <= .53*h
+                and .22*(b-y) <= r-x <= .85*(b-y)):
+            return None
+        bounds.append((y, b-y, r-x))
+        mark = ink[y:b, x:r]
+        if i:
+            mark = mark[::-1, ::-1]
+        tile = Image.fromarray(mark).resize((10, 16), Image.Resampling.BILINEAR)
+        pixels = np.asarray(tile, dtype=np.float32)
+        if pixels[8:].sum() < 1.16*pixels[:8].sum():
+            return None
+        marks.append(pixels)
+    if any(abs(a-b) > tol*h for a, b, tol in zip(*bounds, (.18, .09, .09), strict=True)):
+        return None
+    left, right = marks
+    if (left*right).sum() < .86*np.linalg.norm(left)*np.linalg.norm(right):
+        return None
+    return start-1, stop+1
 
 
 def _overline(ink):
@@ -304,6 +344,22 @@ def _touching_index(mask, boxes):
             [cut, low[1], w, h], [cut, 0, w, int(upper[-1])+1]]
 
 
+def _low_companion(body, tail):
+    """Two disconnected pieces sharing columns under an italic overhang."""
+    x, y, end, stop = body
+    a, t, r, b = tail
+    h = stop-y
+    if (h < 12 or not .42*h <= end-x <= 1.25*h or not .85*h <= b-y <= 1.14*h
+            or a < x+.68*(end-x) or a > end or r < end+.08*h):
+        return False
+    # A subscript or terminal stop under a projecting upper stroke.
+    if .45*h <= t-y and .10*h <= r-a <= .50*h and .085*h <= b-t <= .55*h:
+        return True
+    # The minus of a negative subscript can lie on the base's bottom
+    # edge. A complete reading still requires a following operand.
+    return .77*h <= t-y and .35*h <= r-a <= 1.05*h and b-t <= .19*h and r-a >= 3*(b-t)
+
+
 def _separate(mask):
     """Recover a raised or lowered glyph which overlaps its neighbour."""
     h, w = mask.shape
@@ -330,6 +386,8 @@ def _separate(mask):
         if pair:
             return pair
     if len(boxes) == 2:
+        if _low_companion(*boxes):
+            return boxes
         # Two small scripts may be printed at essentially the same x.
         upper, lower = sorted(boxes, key=lambda a: a[1])
         # Do not split = or a two-stroke relation while separating
@@ -545,7 +603,7 @@ def _bounds(ink, threshold, allow_joined=False):
     runs = _runs(mask.any(axis=0))
     if not 1 <= len(runs) <= 40:
         return
-    original, split = [], []
+    original, split, companions = [], [], {}
     for x, end in runs:
         rows = np.flatnonzero(mask[:, x:end].any(axis=1))
         top, bottom = int(rows[0]), int(rows[-1]+1)
@@ -584,6 +642,8 @@ def _bounds(ink, threshold, allow_joined=False):
         if not parts:
             split.append(box)
             continue
+        if len(parts) == 2 and _low_companion(*parts):
+            companions[box] = tuple((x+a, top+b, x+c, top+d) for a, b, c, d in parts)
         for a, b, c, d in parts:
             # A script column can overlap its base or the start of
             # the next italic factor. Split it after the vertical cut.
@@ -602,6 +662,10 @@ def _bounds(ink, threshold, allow_joined=False):
             yield from _script_rows(mask, original)
     if split != original and 2 <= len(split) <= 40:
         yield tuple(split)
+        if companions and len(split) > len(original)+len(companions):
+            # Recover a lowered index without also breaking a cracked
+            # letter in the same expression into unrelated strokes.
+            yield tuple(part for box in original for part in companions.get(box, (box,)))
 
 
 _LEVELS = (80, 55, 96, 110, 135, 155, 44, 66, 89, 39, 101, 120, 27, 34)

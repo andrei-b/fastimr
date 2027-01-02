@@ -107,6 +107,22 @@ lists and balanced delimiters. It checks the resulting LaTeX against the
 sequence models and keeps their other readings available for review.
 On a weak math score, a structured span can be checked again at two ink
 thresholds or scan sizes. Both scores must pass the inline math threshold.
+The reader checks the baseline of a short ratio following a parenthesis
+to distinguish `(x+h)^{p/q}` from `(x+h)p/q`. It can separate a raised
+letter that touches its base and preserves paired high quotation marks
+around short expressions such as `‘x²<2’`. For compact integrals and
+partial derivatives, a separate symbol classifier checks the operator.
+An additional glyph model can identify `\mathcal{Y}`, `\boldsymbol{\chi}`,
+`\mathbf{x}` and `\boldsymbol{x}`. Faint strokes and a uniformly heavy
+typeface can still make the weight ambiguous.
+
+For applications with text OCR, `InlineVerifier.symbol(image)` checks
+one tightly cropped, suspect printed character. It returns a LaTeX string
+and score as a pair, or `None` if the views disagree or the ink resembles
+a currency, address or section mark. The caller needs to exclude prices,
+addresses and section references using the neighboring text. Check the
+operands around `\in` since a small epsilon can look much the same.
+
 In a book with reviewed examples, a strong match to a short differential
 such as `dx` or `\partial y` can also trigger a size check. At least two
 sizes must score 0.90 or higher on the math classifier.
@@ -150,6 +166,18 @@ The CLI prints a JSON array with one result per input, in order. Each result
 includes `latex`, `confidence`, `math_score` and `alternatives`. Outside `inline` and `script` modes,
 FastIMR assumes the input is already a formula, so `math_score` is `null` and `alternatives` is
 empty. Confidence is a model score and can be high for an incorrect reading.
+
+Inline results also include `review_confidence`, an estimate from 0 to 1
+of how likely the **entire** reading is to be correct. It checks the ink,
+script positions and weakest glyph against the proposed LaTeX. Use it to
+order a review queue. Changing the calibration leaves the selected reading,
+its alternatives, the math gate and the original `confidence` unchanged.
+In Python this field is `None` outside inline mode. The CLI omits it there.
+
+You can [fit a local review model](training/README.md#calibrate-inline-review-scores)
+from checked results. Load it with `fastimr --confidence-model review.json image.png`
+or `Reader(confidence_model=ConfidenceModel("review.json"))` after importing
+`Reader` and `ConfidenceModel` from `fastimr`. The bundled model is the default.
 
 All modes return `None` in Python or `null` in JSON for blank, excessively wide
 or rejected crops. Unreadable files raise an error. Inline and script modes require a math

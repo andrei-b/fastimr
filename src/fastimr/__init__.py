@@ -1,6 +1,6 @@
 """Read cropped mathematics on the CPU."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
 from typing import Iterable
@@ -10,8 +10,9 @@ from PIL import Image
 from . import _display, _engine, _expression, _line, _multiline, _scientific, _spatial
 from ._alphabet import InlineVerifier
 from ._book import BookReader
+from .confidence import ConfidenceModel
 
-__all__ = ["BookReader", "InlineVerifier", "Reader", "Reading", "Result"]
+__all__ = ["BookReader", "ConfidenceModel", "InlineVerifier", "Reader", "Reading", "Result"]
 Crop = str | PathLike[str] | Image.Image
 
 
@@ -23,10 +24,13 @@ class Reading:
 
 @dataclass(frozen=True)
 class Result(Reading):
-    """First choice, score for the crop containing math, and other candidates."""
+    """First choice, math gate, alternatives and optional inline review score."""
 
     math_score: float | None
     alternatives: tuple[Reading, ...]
+    # Keep equality and hashing of the underlying reading independent
+    # of whether the caller has calibrated it for a particular book.
+    review_confidence: float | None = field(default=None, compare=False)
 
 
 def _prepare(crop: Crop, mode: str, *, equation_rows=False):
@@ -61,7 +65,9 @@ class Reader:
     """Load the selected ONNX models once and reuse them across calls."""
 
     def __init__(self, mode: str = "inline", *, spatial_dir: str | PathLike[str] | None = None,
-                 single_pass: bool = False):
+                 single_pass: bool = False, confidence_model: ConfidenceModel | None = None):
+        if confidence_model is not None and mode != "inline":
+            raise ValueError("confidence_model requires mode='inline'")
         if single_pass and mode != "spatial":
             raise ValueError("single_pass requires mode='spatial'")
         if spatial_dir is not None and mode != "spatial":
@@ -70,6 +76,7 @@ class Reader:
         self._mode = mode
         if mode == "inline":
             self._reader = _expression.InlineReader(models)
+            self.confidence_model = confidence_model or ConfidenceModel()
         elif mode == "expression":
             self._reader = _expression.ExpressionReader(models / "expression.onnx")
         elif mode == "script":
@@ -88,7 +95,7 @@ class Reader:
             raise ValueError("mode must be 'inline', 'script', 'expression', 'line', 'display', "
                              "'spatial', 'scientific' or 'multiline'")
 
-    def _result(self, output) -> Result | None:
+    def _result(self, output, pixels) -> Result | None:
         if self._mode in ("line", "display", "spatial", "scientific", "multiline", "expression"):
             if output is None:
                 return None
@@ -98,7 +105,10 @@ class Reader:
             return None
         choices = [Reading(r["text"], float(r["confidence"])) for r in output["readings"]]
         best = choices[0]
-        return Result(best.latex, best.confidence, float(output["math"]), tuple(choices[1:]))
+        review = None
+        if self._mode == "inline":
+            review = self.confidence_model.estimate(pixels.expression[0], best.latex, best.confidence)
+        return Result(best.latex, best.confidence, float(output["math"]), tuple(choices[1:]), review)
 
     def recognize(self, crop: Crop, *, book: BookReader | None = None, equation_rows: bool = False) -> Result | None:
         """Return the best reading or None if no math reading was accepted."""
@@ -124,8 +134,8 @@ class Reader:
             if not batch:
                 return
             outputs = self._reader.read(batch) if book is None else self._reader.read(batch, book=book)
-            for index, output in zip(positions, outputs, strict=True):
-                results[index] = self._result(output)
+            for index, output, pixels in zip(positions, outputs, batch, strict=True):
+                results[index] = self._result(output, pixels)
             batch.clear()
             positions.clear()
 

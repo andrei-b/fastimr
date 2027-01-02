@@ -5,9 +5,9 @@ import re
 import numpy as np
 from PIL import Image
 
-from . import _alphabet, _engine, _notation, _proportions, _special, _spatial
-from ._print_segments import (_bands, _bracket_cuts, _cuts, _interline, _low_minus, _normalize, _overline, _primes, _runs,
-                              _slashed_pair, _three_bars, _underlined, _views)
+from . import _alphabet, _engine, _notation, _proportions, _special, _spatial, _variants
+from ._print_segments import (_bands, _bracket_cuts, _cuts, _interline, _low_minus, _normalize, _overline, _primes,
+                              _quoted_span, _runs, _slashed_pair, _three_bars, _underlined, _views)
 
 
 # Keep the visual variants of Greek letters separate. In particular the
@@ -88,10 +88,68 @@ def _joins(boxes, height, *, fragment=False):
             yield a, (x, min(y, v), end, max(d, stop))
 
 
+def _broken_type(boxes):
+    """Propose whole glyphs when thin strokes are missing between pieces."""
+    for i, (x, y, r, b) in enumerate(boxes[:-1]):
+        # A fine diagonal can fade in the middle. Require the two
+        # narrow parts to rise from left to right between other glyphs.
+        u, t, end, stop = boxes[i+1]
+        rise = b-t
+        if (i and i+2 < len(boxes) and rise >= 11 and .18*rise <= end-x <= .55*rise
+                and 0 <= u-r <= .17*rise and -.06*rise <= y-stop <= .35*rise
+                and min(b-y, stop-t) >= .20*rise):
+            # The low tip fades along with the middle of the stroke.
+            left, right = boxes[i-1][3], boxes[i+2][3]
+            floor = max(b, left, right) if max(abs(b-left), abs(b-right)) <= .12*rise else b
+            yield i, 2, (x, t, end, floor), "/"
+        h = b-y
+        if h < 10 or not .16*h <= r-x <= .55*h:
+            continue
+        for count in range(2, min(len(boxes)-i, 4)+1):
+            parts = boxes[i:i+count]
+            u, t, end, stop = parts[-1]
+            width = end-x
+            if width > 1.60*h or not 0 <= u-parts[-2][2] <= .28*h:
+                break
+            # A detached upper serif on capital gamma sits exactly at
+            # the top of the stem. A raised index normally extends higher.
+            if (.58*h <= width <= .88*h and r-x <= .40*h and abs(t-y) <= .055*h
+                    and .18*h <= end-u <= .46*h and .17*h <= stop-t <= .45*h
+                    and all(max(s-a, d-v) <= .14*h for a, v, s, d in parts[1:-1])):
+                yield i, count, (x, min(t, y), end, b), r"\Gamma"
+            # An italic w can lose both hairlines. Two stems must share
+            # the baseline, with the short final hook at their x-height.
+            if (count < 3 or width < 1.02*h or abs(t-y) > .14*h
+                    or not .23*h <= stop-t <= .76*h or end-u > .40*h):
+                continue
+            if (all(a >= r and y-.15*h <= v and d <= b+.15*h and s-a <= .65*h
+                    for a, v, s, d in parts[1:-1])
+                    and sum(max(abs(v-y), abs(d-b)) <= .15*h for _, v, _, d in parts[1:-1]) == 1):
+                yield i, count, (x, min(v for _, v, _, _ in parts), end, max(d for _, _, _, d in parts)), "w"
+
+
+def _division_strokes(model, ink, data):
+    """Recheck a narrow, faint slash before joining adjacent glyphs."""
+    slash = LABELS.index("/")
+    weak = [b for b, (scores, _) in data.items()
+            if .4 <= scores[slash] < .92 and scores.argmax() == slash
+            and .18*(b[3]-b[1]) <= b[2]-b[0] <= .55*(b[3]-b[1])]
+    if not weak:
+        return
+    alternatives = [np.where(ink[y:b, x:r] > cutoff, 255, 0).astype(np.uint8)
+                    for x, y, r, b in weak for cutoff in (100, 125)]
+    scores, _ = model.predict(alternatives)
+    for box, a, b in zip(weak, scores[::2], scores[1::2], strict=True):
+        if min(a[slash], b[slash]) >= .90:
+            data[box] = (a if a[slash] < b[slash] else b), data[box][1]
+
+
 def _repair(model, ink, views, data, *, fragment=False):
     """Reunite broken type only with evidence from the whole glyph."""
     possible = {boxes: dict(_joins(boxes, len(ink), fragment=fragment)) for boxes in views}
     missing = {box for choices in possible.values() for box in choices.values() if box not in data}
+    broken = {boxes: list(_broken_type(boxes)) for boxes in views}
+    missing.update(whole for options in broken.values() for _, _, whole, _ in options if whole not in data)
     # Three disconnected stems of a small italic m can look like ni.
     # Both neighbouring joins must be possible and none of the stems
     # may rise above the others as a dotted i normally would.
@@ -113,11 +171,25 @@ def _repair(model, ink, views, data, *, fragment=False):
                     missing.add(whole)
     data.update(_classify(model, ink, [missing]))
     for boxes, options in possible.items():
+        restored = {}
+        for start, count, whole, glyph in broken[boxes]:
+            row = data[whole][0]
+            if glyph == "w":
+                accept = row[LABELS.index("w")] + row[LABELS.index("W")] >= .95
+            else:
+                accept = row[LABELS.index(glyph)] >= (.95 if glyph == "/" else .985)
+            if accept:
+                restored[start] = count, whole
         fixed = []
         skip = 0
         for j, box in enumerate(boxes):
             if skip:
                 skip -= 1
+                continue
+            if j in restored:
+                count, whole = restored[j]
+                fixed.append(whole)
+                skip = count-1
                 continue
             triple = triples.get((boxes, j))
             if triple:
@@ -163,12 +235,20 @@ def _repair(model, ink, views, data, *, fragment=False):
                          and 8 <= min(bottom-top, end-y) and union[3]-union[1] <= .74*len(ink)
                          and union[2]-union[0] <= 1.4*(bottom-top)
                          and LABELS[right.argmax()] in _notation.CLOSE)
-                # The numerator and slash of a typeset exponent can
-                # together resemble an M. Keep an independent stroke
-                # between two clearly recognized figures.
-                ratio = (LABELS[right.argmax()] == "/" and right.max() >= .94 and j+2 < len(boxes)
-                         and all(LABELS[data[boxes[k]][0].argmax()].isdigit() and
-                                 data[boxes[k]][0].max() >= .90 for k in (j, j+2)))
+                # A slash may join its numerator into M or its denominator
+                # into A. Keep the stroke between two distinct operands.
+                ratio = False
+                for slash in (j, j+1):
+                    if not 0 < slash < len(boxes)-1:
+                        continue
+                    stroke = data[boxes[slash]][0]
+                    if stroke[LABELS.index("/")] < .85:
+                        continue
+                    pair = [data[boxes[k]][0] for k in (slash-1, slash+1)]
+                    if all(p.max() >= .90 and (LABELS[p.argmax()].isdigit() or
+                                               _notation._letter(LABELS[p.argmax()])) for p in pair):
+                        ratio = True
+                        break
                 letter = (not index and not ratio and not cross and row[i] > .92
                           and LABELS[i].isalpha() and LABELS[right.argmax()] not in ("'", ",")
                           and not (data[box][0][LABELS.index("j")] >= .95 and right.max() >= .95
@@ -384,6 +464,17 @@ def _unjoin(model, ink, views, data, *, fragment=False):
                     valid = ("," in labels and b[1] > a[1]+.45*h and b[3] > a[3] and score >= .95)
                 elif _notation._letter(left) and right in _notation.CLOSE:
                     valid = any(label in _notation.OPEN and _notation.OPEN[label] == right for label in labels)
+                elif (labels[position] == _notation.OTHER and score >= .985
+                      and (left in _notation._LETTERS or left in _notation.GREEK or left.isdigit())
+                      and (right in _notation._LETTERS or right in _notation.GREEK)
+                      and a[1]-b[1] >= .15*h and a[3]-b[3] >= .24*h):
+                    # The head of an italic base can touch a letter
+                    # exponent. Keep the entire descending stroke of
+                    # q or p on its side of the narrow bridge.
+                    valid = (.35*h <= b[3]-b[1] <= .76*h and a[3]-a[1] >= .59*h
+                             and .16*h <= b[2]-b[0] <= .78*h
+                             and .30*h <= a[2]-a[0] <= 1.28*h
+                             and b[2]-b[0] <= .95*(a[2]-a[0]))
                 elif left.isalpha() and right.isalpha() and score >= .985:
                     # In bold type the differential or the two letters
                     # of an exponent may form a single connected island.
@@ -535,6 +626,20 @@ def _stacked(model, ink, views, data):
 
 def _norm_bars(labels, strengths, boxes, data, height):
     """A thin bracket beside a bar can be the second stroke of a norm."""
+    # Two right brackets cannot enclose a value. Very thin, aligned
+    # strokes enclosing an operand before a relation can be absolute
+    # value bars with a few extra pixels at their tips. Keep a balanced
+    # pair of square brackets intact.
+    if (len(labels) >= 5 and labels[0] in ("|", "]")
+            and labels[2] in ("|", "]") and "]" in labels[:3:2]
+            and _notation._letter(labels[1]) and labels[3] in _notation._RELATIONS
+            and all(b-y >= .85*height and r-x <= .105*(b-y) for x, y, r, b in boxes[:3:2])):
+        bar, bracket = LABELS.index("|"), LABELS.index("]")
+        probs = [data[box][0] for box in boxes[:3:2]]
+        if (min(p[bar] for p in probs) >= .01 and max(p[bar] for p in probs) >= .2
+                and all(p[bar]+p[bracket] >= .92 for p in probs)):
+            for j, p in zip((0, 2), probs, strict=True):
+                labels[j], strengths[j] = "|", min(.97, float(p[bar]+p[bracket]))
     if labels.count("|") < 3:
         return
     indices = []
@@ -644,20 +749,29 @@ def _function_case(labels, strengths, boxes, data, height, *, fragment=False):
 def _baseline_case(labels, strengths, boxes, data):
     """Compare a possible descender with the short letters in a relation."""
     for i, label in enumerate(labels):
-        if label not in ("v", "y", "X") or i+2 >= len(labels) or labels[i+1] not in _notation._RELATIONS:
+        if label not in ("v", "y", "X", "V", "W", "Z", "C", "S"):
             continue
         x, y, end, stop = boxes[i]
         height = stop-y
-        if height < 12:
+        if height < 12 or boxes[i] not in data:
             continue
         row = data[boxes[i]][0]
-        if label == "X" and labels[i+2] in ("y", "p", "q", "g"):
-            # Uppercase X normally reaches above a lowercase descender.
-            _, top, _, bottom = boxes[i+2]
-            if (abs(top-y) <= .08*height and 1.24*height <= bottom-top <= 1.58*height
-                    and row[LABELS.index("x")] >= .005 and strengths[i+2] >= .95):
-                labels[i], strengths[i] = "x", min(.98, strengths[i]+float(row[LABELS.index("x")]))
-        elif label in ("y", "v") and min(row[LABELS.index(c)] for c in ("v", "y")) >= .1:
+        if label.isupper():
+            # A capital normally reaches above a lowercase descender.
+            # Either side of the adjacent sign can supply that baseline.
+            lower = float(row[LABELS.index(label.lower())])
+            if lower < (.005 if label == "X" else .08):
+                continue
+            for step in (1, -1):
+                j = i + 2*step
+                if (0 <= j < len(labels) and labels[i+step] in _notation.SIGNS
+                        and labels[j] in ("y", "p", "q", "g") and strengths[j] >= .95):
+                    _, top, _, bottom = boxes[j]
+                    if abs(top-y) <= .08*height and 1.24*height <= bottom-top <= 1.58*height:
+                        labels[i], strengths[i] = label.lower(), min(.98, strengths[i]+lower)
+                        break
+        elif (i+2 < len(labels) and labels[i+1] in _notation._RELATIONS
+              and min(row[LABELS.index(c)] for c in ("v", "y")) >= .1):
             others = [b for c, b in zip(labels[i+2:i+8], boxes[i+2:i+8])
                       if c in ("a", "c", "e", "n", "o", "s", "u", "v", "x")]
             if len(others) >= 2 and all(abs(b[1]-y) <= .10*height and
@@ -710,6 +824,16 @@ def _short_letter(labels, strengths, levels, boxes, data, matched, layout=None):
             script = (i+1 < len(labels) and levels[i+1] in ("_", "^") and strengths[i+1] >= .94
                       and _proportions.short_base(layout, levels[i+1], labels[i+1], boxes[i], boxes[i+1]))
             _, y, _, b = boxes[i]
+            # Compare a single argument with both the function capital
+            # and the full-height parentheses. The normalized outline of
+            # a serif S alone often cannot decide the case.
+            if (i not in matched and i >= 2 and i+1 < len(labels) and labels[i-1] == "("
+                    and labels[i+1] == ")" and labels[i-2] in _notation._LETTERS
+                    and labels[i-2].isupper() and strengths[i-2] >= .90 and total-lower >= .06
+                    and b-y >= 16 and b-y >= .77*(boxes[i-1][3]-boxes[i-1][1])
+                    and max(abs(y-boxes[i-2][1]), abs(b-boxes[i-2][3])) <= .10*(b-y)):
+                labels[i], strengths[i] = label.upper(), min(.97, total)
+                continue
             small = lower >= .01 and any(c == label.lower() and max(abs(y-t), abs(b-end)) <= .12*(b-y)
                                          for c, t, end in arguments)
             row_matches = [c for c, t, end in peers if max(abs(y-t), abs(b-end)) <= .14*(b-y)]
@@ -824,8 +948,14 @@ def _read_glyphs(boxes, data, *, fragment=False, ink=None):
             # A broken 4 can share the shape of the stem but cannot
             # account for both independent islands of an italic i.
             strength = max(strength, min(.94, strength+float(row[LABELS.index("4")])))
+        elif (labels == [r"\int"] and strength >= .92 and h >= .12*height
+              and (_notation._letter(c) or c.isdigit())):
+            # A limit on a display-sized integral can be as short as
+            # punctuation when measured against the operator.
+            pass
         elif (y >= top+.47*height and h <= .335*height and w <= .235*height
               and not (c == "." and (strength >= .90 or strength >= .70 and h <= 1.5*w
+                                      and len(labels)+1 == len(boxes) or strength >= .85 and h <= 1.8*w
                                       and len(labels)+1 == len(boxes)))
               and h >= 1.25*w and h >= .205*height and c not in "0123456789" and not (c.isalpha() and strength > .98)):
             c, strength = ",", .9
@@ -1026,6 +1156,7 @@ class PrintReader:
 
     def __init__(self):
         self.model = GlyphModel()
+        self.variants = _variants.VariantReader()
 
     def candidates(self, image, book=None, *, ink=None):
         if ink is None:
@@ -1035,11 +1166,14 @@ class PrintReader:
         under_bar = _overline(ink)
         if under_bar is not None:
             ink = under_bar
+        cache = {}
         for labels, levels, boxes, strengths, votes, _, _ in self.runs(ink, book):
             top = min(b[1] for b in boxes)
             height = max(b[3] for b in boxes)-top
             text = _notation.compose(labels, levels, boxes, top, height)
             if text:
+                if book is None and (styled := self.variants.styled(labels, levels, boxes, ink, cache)):
+                    text = _notation.compose(styled, levels, boxes, top, height) or text
                 # The long evaluation bar is visually close to a capital
                 # I. Its full-height stroke and lowered relation agree.
                 if "|_{" in text and labels.count("|") == 1:
@@ -1059,6 +1193,7 @@ class PrintReader:
         """
         views = _views(ink, refine=True)
         data = _classify(self.model, ink, views)
+        _division_strokes(self.model, ink, data)
         _repair(self.model, ink, views, data, fragment=fragment)
         _unjoin(self.model, ink, views, data, fragment=fragment)
         if book is not None and not fragment:
@@ -1181,6 +1316,18 @@ class PrintReader:
         from . import _print_layout
 
         ink = _normalize(image)
+        if ink is not None and (inside := _quoted_span(ink)):
+            # A quoted relation needs the same reading at two sizes.
+            # Keep both text marks, so the caller can place them outside
+            # the math delimiters without treating either one as a prime.
+            left, right = inside
+            crop = image.crop((left, 0, right, image.height))
+            inner = self._vote(crop, None)
+            if inner and inner[1] >= .94 and re.search(r"[<=>]|\\(?:[lg]eq|in|to)\b", inner[0]):
+                size = max(6, round(.72*crop.width)), round(.72*crop.height)
+                other = self._vote(crop.resize(size, Image.Resampling.LANCZOS), None)
+                if other and other[0] == inner[0] and other[1] >= .90:
+                    return ("‘"+inner[0]+"’", min(inner[1], other[1])) if book is None else None
         if ink is not None and (stacked := _print_layout.inline(ink, self)):
             # Book references describe flat glyph runs. Defer stacked
             # expressions to the normal reader so the book cannot turn a
@@ -1215,6 +1362,18 @@ class PrintReader:
                 and (answer is None or answer[1] < .88)):
             size = max(6, round(image.width*24/image.height)), 24
             small = self._vote(image.convert("L").resize(size, Image.Resampling.LANCZOS), book, hint=hint)
+            if (small and small[1] < .94 and "=" in small[0]
+                    and (not answer and small[1] >= .55 and "^" in small[0]
+                         or answer and answer[0] != small[0] and small[1] >= .90)):
+                # A cut which is only one pixel wide may be supported by a
+                # single threshold. Require a second complete equation at
+                # a different pitch before relying on such a weak vote.
+                size = max(6, round(image.width*28/image.height)), 28
+                other = self._vote(image.convert("L").resize(size, Image.Resampling.LANCZOS), book, hint=hint)
+                if other and other[0] == small[0] and other[1] >= (.91 if answer else .95):
+                    small = other if not answer else (other[0], min(small[1], other[1]))
+                    if answer and book is None:
+                        return small
             if small and small[1] >= .94:
                 # When the book match exists only at the smaller pitch,
                 # check that downsampling did not erase a distinguishing
@@ -1250,6 +1409,11 @@ class PrintReader:
                 support += .02
             if text.endswith((".", ",")) and text[:-1] in votes:
                 support += .045
+                # The last mark can disappear at high ink cutoffs. A
+                # broad majority of cuts with exactly the same base
+                # supplies further evidence for keeping punctuation.
+                if len(scores) >= max(6, 1.5*len(votes[text[:-1]])):
+                    support += .03
             if re.search(r"\d,\d", text) and text.replace(",", "") in votes and len(scores) >= 2:
                 support += .035
             # Prefer a complete index over an otherwise identical
@@ -1266,6 +1430,15 @@ class PrintReader:
             if score < .83 or (len(ranked) > 1 and ranked[1][0] > quality-.02):
                 return None
         elif len(ranked) > 1:
+            # A star touching a round base may resemble a single Greek
+            # letter. Prefer the separated cut only when the sequence
+            # reader also saw the same base with a raised mark.
+            if hint and "^{" in hint and ("^" not in text or r"^{\ast}" in text):
+                raised = hint.split("^{", 1)[0].strip() + r"^{\ast}"
+                for _, strength, candidate in ranked:
+                    if (candidate.rstrip(".,;") == raised and strength >= max(.965, score-.02)
+                            and len(votes[candidate]) >= 2):
+                        return candidate, strength
             # A tiny index and the following comma may fuse into one
             # convincing letter. An independent sequence reading of the
             # same base and index can confirm a close, complete split.

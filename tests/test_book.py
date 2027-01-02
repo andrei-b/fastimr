@@ -21,6 +21,13 @@ def print_crop(base, digit, *, raised=False, primes=0):
 
 
 class BookTests(unittest.TestCase):
+    def test_a_damaged_function_name_must_preserve_the_other_tokens(self):
+        self.assertTrue(_book._lost_function(r"f(z)=1in\gamma f_{n}(z)", r"f(z)=\lim f_{n}(z)"))
+        self.assertTrue(_book._lost_function(r"\xi=\cos\varphi\infty s\lambda,", r"\xi=\cos\varphi\cos\lambda,"))
+        for adapted in (r"g(z)=1in\gamma f_{n}(z)", r"f(z)=1in\gamma f_{m}(z)",
+                        r"f(z)=1+in f_{n}(z)", r"f(z)=\lim f_{n}(z)"):
+            self.assertFalse(_book._lost_function(adapted, r"f(z)=\lim f_{n}(z)"))
+
     def setUp(self):
         self.examples = [(print_crop("A", "1"), "A_{1}"), (print_crop("B", "2"), "B_{2}")]
         self.reader = BookReader(self.examples)

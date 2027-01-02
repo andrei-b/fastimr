@@ -6,12 +6,54 @@ import random
 import time
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFont
 import torch
 import torch.nn.functional as F
 
+from train_alphabet import render
 from train_print import PrintNet, checked, degrade, export
-from fastimr import _engine, _print
+from fastimr import _engine, _notation, _print, _special
+
+
+def type_samples(paths):
+    """Include variant script capitals and similar-looking plain letters.
+
+    These fonts use Unicode math codepoints, unlike the separate TeX
+    alphabets in train_print. A missing character must not become a box
+    labelled as the requested symbol.
+    """
+    chars = {c: _special.tex(c) for c in _print._PLAIN
+             if (c.isascii() and c.isalpha()) or c in "αβγδΓλθπρφϕχψωνζξτϵε∈∉∫∞∂∑Σ∏×±≠≤≥→"}
+    # These are genuine prose characters. A strong match must veto
+    # replacing one of them with a similar-looking math symbol.
+    chars.update(dict.fromkeys("€£$@§", _notation.OTHER))
+    script = dict(B="ℬ", E="ℰ", F="ℱ", H="ℋ", I="ℐ", L="ℒ", M="ℳ", R="ℛ")
+    for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+        # A few script capitals were assigned before the math alphabet.
+        chars[script.get(c, chr(0x1d49c+i))] = chars[chr(0x1d4d0+i)] = r"\mathcal{" + c + "}"
+        for start in (0x1d400, 0x1d434, 0x1d468):
+            chars[chr(start+i)] = c
+            chars[chr(start+26+i)] = c.lower()
+    for start in (0x1d6c2, 0x1d6fc, 0x1d736):
+        for i, c in enumerate("αβγδεζηθικλμνξοπρςστυφχψω"):
+            if c in chars:
+                chars[chr(start+i)] = chars[c]
+    for path in paths:
+        count = 0
+        for size in (80, 36, 59, 104):
+            font = ImageFont.truetype(str(path), size)
+            missing = bytes(font.getmask("\U0010ffff"))
+            for c, label in chars.items():
+                if size != 80 and not (label.startswith(r"\mathcal{") or c in "𝛘χ𝐱𝒙∈∫∞∂"):
+                    continue
+                if bytes(font.getmask(c)) == missing:
+                    continue
+                im = render(font, c)
+                if im is not None:
+                    count += 1
+                    yield label, im
+        if not count:
+            raise ValueError(f"No supported characters in {path}")
 
 
 def slant(image, slope):
@@ -95,6 +137,9 @@ def refine(args):
     torch.set_num_threads(args.threads)
     rng = random.Random(args.seed)
     pool = checked(args.reviewed)
+    for label, im in type_samples(args.typeface):
+        pool[label].append(im)
+    previous = checked(args.previous) if args.previous else None
     x, y = load_replay(args.replay)
     model = load_model(args.checkpoint)
     # On a second refinement pass, keep the original training distribution
@@ -109,8 +154,15 @@ def refine(args):
     for epoch in range(args.epochs):
         new, target = views(pool, rng, args.italic, focus)
         ids = torch.randperm(len(x))[:args.count]
-        samples = torch.cat((x[ids], new))
-        labels = torch.cat((y[ids], target))
+        replay, labels = x[ids], y[ids]
+        if previous is not None:
+            # Separate sampling keeps frequent symbols from the newest
+            # book from displacing earlier examples of the same class.
+            prior, truth = views(previous, rng, args.italic, {})
+            replay = torch.cat((replay, prior))
+            labels = torch.cat((labels, truth))
+        samples = torch.cat((replay, new))
+        labels = torch.cat((labels, target))
         hits = [0, 0]
         model.train()
         for batch in torch.randperm(len(samples)).split(96):
@@ -119,7 +171,7 @@ def refine(args):
             truth = labels[batch]
             pred = model(ink)
             loss = F.cross_entropy(pred, truth)
-            old = batch < len(ids)
+            old = batch < len(replay)
             # Retain soft targets only on the earlier training distribution.
             # New book examples may correct a confident old mistake.
             if args.keep and old.any():
@@ -134,7 +186,7 @@ def refine(args):
             hits[0] += correct[old].sum().item()
             hits[1] += correct[~old].sum().item()
         schedule.step()
-        print(epoch+1, len(ids), len(new), round(hits[0]/len(ids), 4), round(hits[1]/len(new), 4),
+        print(epoch+1, len(replay), len(new), round(hits[0]/len(replay), 4), round(hits[1]/len(new), 4),
               round(time.monotonic()-start, 1), flush=True)
         export(model, x[:1], args.output / f"print-{epoch+1}.onnx")
         torch.save({"model": model.state_dict(), "labels": list(_print.LABELS)},
@@ -153,6 +205,9 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=.00028)
     parser.add_argument("--keep", type=float, default=.45, help="Weight of the old model's soft targets")
     parser.add_argument("--teacher", type=Path, help="Original print checkpoint for replay and hard-example selection")
+    parser.add_argument("--previous", type=Path, help="Earlier reviewed glyphs to augment and replay with soft targets")
+    parser.add_argument("--typeface", action="append", type=Path, default=[],
+                        help="Unicode math font for extra variant letterforms (repeatable)")
     parser.add_argument("--italic", type=float, default=0., help="Fraction of augmented glyphs to slant")
     parser.add_argument("--focus", action="store_true", help="Resample uncertain reviewed glyphs")
     parser.add_argument("--seed", type=int, default=9749)

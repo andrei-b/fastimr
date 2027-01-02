@@ -1237,10 +1237,79 @@ receive an additional slant. `--teacher` can identify the original
 checkpoint when continuing from a later epoch. Compare `print-N.onnx`
 on separate pages and regression sets before replacing `print.onnx`.
 
-The current refinement used 11,382 checked glyphs from three more
-books together with 3,634 earlier reviewed glyphs. It retained the
-seventh of nine checkpoints. The training metrics count individual
+The 0.7.0 checkpoint used 11,382 checked glyphs from three books
+together with 3,634 earlier reviewed glyphs. For the next refinement,
+`--previous` keeps these earlier examples in their own sampling pool.
+Each epoch applies fresh distortions and uses both the earlier labels
+and the frozen teacher on those examples. New scans contribute their
+reviewed labels directly. Repeat `--typeface` to include additional local
+fonts with mathematical symbols and lookalikes.
+
+```sh
+PYTHONPATH=src python training/refine_print.py new-glyphs \
+  build/refined/epoch-7.pt build/print-training/train-pixels.npz \
+  build/expanded --previous previous-glyphs --focus --count 32000 \
+  --keep 1.3 --seed 326707 --epochs 7 --lr .00021 --italic .22 \
+  --typeface /path/to/math-font.otf
+```
+
+The expanded training pool contains 18,367 checked glyphs, including
+2,463 from 13 pages of a second book. The training metrics count individual
 glyphs, while the recognition checks compare complete expressions.
+Keep the scans and training files private.
+
+### Train the letterform verifier
+
+`train_variants.py` trains a small classifier for similar letters,
+their weights and genuine text signs. Use the same reviewed directory
+format as the print reader. Supply fonts with the required Unicode
+coverage. Use `--script` for a dedicated script face where a plain Y
+code point gives the calligraphic form. Include ordinary letters in the
+training data so that a heavy scan still has plain alternatives.
+
+```sh
+PYTHONPATH=src python training/train_variants.py build/variants \
+  --reviewed previous-glyphs --reviewed new-glyphs \
+  --typeface /path/to/math-font.otf --typeface /path/to/roman.ttf \
+  --bold /path/to/bold.ttf --bold-italic /path/to/bold-italic.ttf \
+  --script /path/to/script.otf --count 510 --epochs 27 --seed 3307
+```
+
+Compare predictions on separate page and font sets, including genuine
+`§ @ £ $ €` characters and plain variables. Copy the chosen
+`variant-N.onnx` to `src/fastimr/models/variants.onnx`. Its label order
+must match `_variants.LABELS`. The bundled model uses epoch 24.
+
+### Calibrate inline review scores
+
+Record one independently reviewed prediction per line in a JSONL file.
+Use a book identifier in the page key. Give repeated views or alternate
+decoders of the same crop the same page and ID. Include both correct
+and incorrect results, sampled across the range of scores. For example,
+these two readings could come from the same crop.
+
+```jsonl
+{"page":"book-a-12","id":"7","image":"crops/a7.png","latex":"x^{2}","confidence":0.93,"correct":true}
+{"page":"book-a-12","id":"7","image":"crops/a7.png","latex":"x_{2}","confidence":0.92,"correct":false}
+```
+
+Paths are relative to the JSONL file. Use the original score on a 0 to
+1 scale and the proposed LaTeX before editing. The optional
+`verification` field accepts the YAGF helper's `book-glyphs` or `print`
+tag. Fit and check scores on separate pages.
+
+```sh
+PYTHONPATH=src python training/calibrate_confidence.py reviews.jsonl \
+  review.json --test other-pages.jsonl
+```
+
+The fit gives each crop equal total weight and regularizes small local
+samples toward the bundled coefficients. Use `--from-scratch` to train
+without that prior on a sufficiently large, representative collection.
+The optional test rejects overlapping page IDs and reports mean squared
+probability error (Brier score). Lower is better. Check the error rate
+among the results you would accept without review as well. Fitting the
+review score changes neither recognition weights nor acceptance thresholds.
 
 ### Fit a pair of layers per book
 

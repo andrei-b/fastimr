@@ -31,6 +31,156 @@ _SPECIALIZED = re.compile(
     r"|[_^]\{\\math|_\{[a-zA-Z],[a-zA-Z]\}"
 )
 _SIMPLE_INDEX = re.compile(r"(?<=[a-z])[_^]\{([a-zA-Z]|\\[a-zA-Z]+)\}")
+_SYMBOL = re.compile(_STYLE.pattern + r"|\\(?:mathbf|boldsymbol)\{(?:x|\\chi)\}|\\[a-zA-Z]+|\\.|[^\s]")
+_LARGE_SIGNS = {r"\sum", r"\prod", r"\int", r"\infty", r"\partial", r"\nabla"}
+_VARIANTS = {r"\mathcal{Y}": {"y", "Y"}, r"\mathbf{x}": {"x", "X", r"\chi"},
+             r"\boldsymbol{x}": {"x", "X", r"\chi"}, r"\boldsymbol{\chi}": {"x", "X", r"\chi"}}
+
+
+def _detail(old, new, score, confidence):
+    """Check a local omission without relaxing the rest of the sequence."""
+    if not old or old == new:
+        return False
+    # A thin prime between a function and its argument, or a full-size
+    # variable between a coefficient and an operator inside a call.
+    if confidence < .90 and score >= .91 and re.fullmatch(r"[a-zA-Z]'\(.+\)[,.;]?", new):
+        if old == new.replace("'", "", 1):
+            return True
+    if (confidence < .92 and score >= .98 and "(" in new and ")" in new
+            and re.sub(r"(?<=\d)[a-z](?=[+-])", "", new, count=1) == old):
+        return True
+    # A raised 2 after digits has a similar contour to italic z. Check
+    # the whole number, both delimiters and the script position.
+    if (confidence < .88 and score >= .92 and _NUMBER_GROUP.fullmatch(new)
+            and new.replace("^{2}", "^{z}", 1) == old):
+        return True
+    # A detached negative exponent can be read as a subtraction.
+    # Keep every glyph including the sign and the rest of the equation.
+    if (confidence < .95 and score >= .91 and "=" in new
+            and re.sub(r"\^\{(-\d{1,2})\}", r"\1", new, count=1) == old):
+        return True
+    if score < .98:
+        return False
+    # Restore a dropped second part of a mixed numeric/letter index,
+    # keeping the same digit and level. The sequence may end early.
+    if pair := re.fullmatch(r"([A-Za-z][_^]\{\d)[a-z](\}[.,;]?)", new):
+        compact = pair[1] + pair[2]
+        return old in (compact, compact.rstrip(_TRAILING))
+    # The entire sum, including the digit, shares one script baseline.
+    # The larger stand-alone base is also susceptible to a case error.
+    if pair := re.fullmatch(r"([A-Za-z][_^]\{[a-z])([+-]\d)\}([.,;]?)", new):
+        flat = pair[1] + "}" + pair[2] + pair[3]
+        return confidence < .95 and old[0].lower() == flat[0].lower() and old[1:] == flat[1:]
+    if re.fullmatch(r"[A-Z]_\{\+\}[.,;]?", new):
+        return confidence < .96 and new.replace("+", "4") == old
+    return False
+
+
+def _short_operands(old, new):
+    """Keep the operator fixed while checking the letters either side."""
+    if len(new) != 3 or (new[1] not in _notation._RELATIONS and new[1] not in ("+", "-", r"\times")):
+        return False
+    left, op, right = new
+
+    def same(a, b):
+        return (a == b or a in _VARIANTS.get(b, ())
+                or a in _notation._LETTERS and a.swapcase() == b
+                or a == r"\mathcal{Y}" and b == "y")
+
+    if len(old) == 2:
+        # A binary operator at the crop boundary can indicate clipping.
+        # Never turn a unary minus into a difference.
+        return (op in ("+", r"\times") and old[1] == op and same(old[0], left)
+                and _notation._letter(right)
+                or op in _notation._RELATIONS and old == [op, right] and _notation._letter(left))
+    if len(old) == 6 and op in ("+", r"\times") and old[2:4] == ["_", "{"] and old[5] == "}":
+        # A descender can leave a baseline operator with a phantom
+        # subscript and no right operand. Require the same letters.
+        return old[1] == op and same(old[0], left) and _notation._letter(right) and same(old[4], right)
+    return (len(old) == 3 and old != new and old[1] == op
+            and (old[0] != old[2] or left == right)
+            and same(old[0], left) and same(old[2], right))
+
+
+def verify_symbols(original, text, score, confidence):
+    """Identify disagreements worth checking at another scan pitch.
+
+    Compare atoms before removing spaces. In particular, a Greek command
+    and an adjacent Latin factor must never become one control word.
+    """
+    if not original or score < .90:
+        return False
+    # Preserve the set operation itself. A final sign below the baseline
+    # qualifies the operand on its left and has no right-hand operand.
+    if (score >= .98 and re.search(r"\\(?:cup|cap|in|subset) [A-Z]_\{[+-]\}[,.;]?$", text)
+            and re.sub(r"_\{[+-]\}(?=[,.;]?$)", "", text) == original):
+        return True
+    old = _SYMBOL.findall(_SPACING.sub("", original))
+    new = _SYMBOL.findall(text)
+    if score >= .98 and confidence < .99 and _short_operands(old, new):
+        return True
+    if _SPECIALIZED.search(original):
+        return False
+    if _detail(original, text, score, confidence):
+        return True
+    if confidence >= .99:
+        return False
+    if score >= .98 and len(new) == len(old)+1 and len(old) >= 1:
+        # A detached Greek factor after d or a numeric coefficient is
+        # sometimes absent from the sequence. Keep every other glyph.
+        if (old[0] == new[0] == "d" and new[1] in _notation.GREEK and old[1:] == new[2:]
+                and (len(old) == 1 or old[1] in _notation._RELATIONS or old[1] in ".,;")):
+            return True
+        if (len(new) == 3 and new[0].isdigit() and new[1] in _notation.GREEK
+                and new[2] in _notation._LETTERS and old == new[:2]):
+            return True
+    if (score < .95 and (score < .93 and confidence >= .90 or not ("_" in new or "^" in new))
+            or _breaks_layout(original, text)):
+        return False
+    if len(old) != len(new) or len(new) < 3 or old == new:
+        return False
+    relation = any(c in _notation._RELATIONS for c in new)
+    call = "(" in new and ")" in new
+    script = "^" in new or "_" in new
+    bars = new.count("|") == 2 and "|" not in old
+    if not (relation or call or script or bars or new.count("'")):
+        return False
+    changed = {}
+    depth = 0
+    for i, (a, b) in enumerate(zip(old, new, strict=True)):
+        if a == b:
+            depth += int(b == "{") - int(b == "}")
+            continue
+        # Keep script contents, delimiters, and the identity of repeated
+        # symbols. An isolated argument supplies no evidence for a new
+        # alphabet, e.g. f(a) versus f(alpha).
+        if depth or a in changed and changed[a] != b:
+            return False
+        changed[a] = b
+        if a in _notation._LETTERS and b == a.swapcase():
+            continue
+        if score >= .92 and a in _VARIANTS.get(b, ()):
+            continue
+        if (score >= .97 and confidence < .94 and i == 0 and script and new[1] in ("_", "^")
+                and a in _notation._LETTERS and b in _notation.GREEK and old[1:] == new[1:]):
+            continue
+        if bars and b == "|" and a in ("l", "I", "1"):
+            continue
+        if relation and a in _notation.GREEK and b in _LARGE_SIGNS:
+            continue
+        if (relation and a.startswith(r"\mathcal{") and b in _notation._SHORT_LETTERS
+                and a[-2].lower() == b and call):
+            continue
+        if a == "=" and b == "-" and script and confidence < .90:
+            continue
+        if (_notation._letter(a) and _notation._letter(b) and not _STYLE.fullmatch(a)
+                and not _STYLE.fullmatch(b) and (a in _notation.GREEK or b in _notation.GREEK)
+                and (relation and (a not in _notation.GREEK or b not in _notation.GREEK or call)
+                     or call and i == 0 and new[1] == "(")):
+            continue
+        return False
+    return (len(changed) <= 2 and not depth
+            and all(a not in changed or changed[a] == b for a, b in zip(old, new, strict=True)))
 
 
 def _same_ink(text):
@@ -169,6 +319,8 @@ def accept(original, text, score, *, gated, alternatives=(), sequence=False,
         return False
     if _STACK.sub(r"\2\1", old) == _STACK.sub(r"\2\1", new):
         return False
+    if new.startswith("‘") and new.endswith("’"):
+        return score >= .90
     if r"\sqrt" in new or r"\frac{" in new:
         # A confirmed rule with its arguments cannot be represented by
         # the flat sequence vocabulary. Preserve existing 2D results.
@@ -182,6 +334,13 @@ def accept(original, text, score, *, gated, alternatives=(), sequence=False,
     greek = len(_GREEK.findall(text))
     numbered = _NUMBER_GROUP.fullmatch(new)
     verified = gated or sequence
+    if verified and score >= .92 and any(mark in text for mark in _VARIANTS):
+        # A specialist has checked the weight against both the plain
+        # letter and its lookalikes. Keep all other symbols and scripts.
+        before, after = _SYMBOL.findall(_SPACING.sub("", original)), _SYMBOL.findall(text)
+        if (len(before) == len(after) and before != after
+                and all(a == b or a in _VARIANTS.get(b, ()) for a, b in zip(before, after, strict=True))):
+            return True
     is_list = "," in new.rstrip(_TRAILING)
     styled = _STYLE.match(new)
     rich = (repeated or distinctive or relation or numbered or is_list or function
@@ -206,6 +365,8 @@ def accept(original, text, score, *, gated, alternatives=(), sequence=False,
         if new[-1] in ".,;" and new[:-1] == old and not _SPECIALIZED.search(original):
             if score >= .86 and _engine.PAIR_TEXT.fullmatch(old):
                 return True
+            if score >= .94 and original_confidence < .80 and old.endswith(")") and "(" in old:
+                return True
             if score >= .91 and "=" in old and re.search(r"_\{[a-zA-Z0-9]\}$", old):
                 return True
         # A tiny stop or prime can be decoded as part of an index.
@@ -213,6 +374,12 @@ def accept(original, text, score, *, gated, alternatives=(), sequence=False,
         if original_confidence < .75:
             if (score >= .90 and new[-1] in ".,;" and old == new[:-1]+"_{"+new[-1]+"}"):
                 return True
+            if score >= .91 and new[-1] in ".,;" and original_confidence < .55:
+                pair = _engine.PAIR_TEXT.fullmatch(old)
+                other = _engine.PAIR_TEXT.fullmatch(new[:-1])
+                if (pair and other and pair.groups()[:2] == other.groups()[:2]
+                        and new[:-1] in ("".join(alt.split()) for alt in alternatives)):
+                    return True
             if (score >= .85 and re.fullmatch(r"[a-zA-Z]'\^\{[a-zA-Z]\}", new)
                     and re.sub(r"\^\{[til]", "'^{", old) == new):
                 return True
@@ -234,7 +401,7 @@ def accept(original, text, score, *, gated, alternatives=(), sequence=False,
     if verified and not _SPECIALIZED.search(original):
         # A small comma can disappear between two similar arguments.
         # Require the same pair of letters within the same parentheses.
-        if (score >= .93 and original_confidence < .92 and re.fullmatch(r"\(([a-zA-Z]),\1\)", new)
+        if (score >= .90 and original_confidence < .92 and re.fullmatch(r"\(([a-zA-Z]),\1\)", new)
                 and new.replace(",", "").lower() == old.lower()):
             return True
         # A sequence can end at an operator even though there is a

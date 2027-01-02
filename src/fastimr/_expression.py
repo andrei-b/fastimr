@@ -373,25 +373,49 @@ class InlineReader:
         if score >= _engine.MATH_THRESHOLD:
             result.update(math=score, readings=[{"text": text, "confidence": confidence}])
 
-    def _retry_print(self, item, result):
+    def _retry_print(self, item, result, book=None):
         # Grey paper and white page masks can depress the script model's
         # math score. Retry the *gate* only for complete, structured print,
         # and require both binarizations to pass it independently.
         image = item.expression[0]
-        if image is None or result["math"] < .02:
+        if image is None:
             return
-        if image.width < 1.3*image.height and (image.width < .70*image.height or result["math"] < .20):
+        weak = result["math"] < .02 or (image.width < 1.3*image.height
+                                       and (image.width < .70*image.height or result["math"] < .20))
+        if weak and not (.56*image.height <= image.width <= 1.75*image.height and image.height >= 15):
             return
-        # Inspect the complete candidate here. No reading is returned until
-        # two fresh views have passed the same gate as the original.
         printed = self.verifier.printed(image, gated=True)
+        pair = False
+        if (book is not None and not weak and result["math"] >= .25 and image.height >= 15
+                and .7*image.height <= image.width <= 2*image.height
+                and (not printed or printed[1] < .975)):
+            # Small Greek bases can resemble Latin text. Require the
+            # actual book, the independent print reader at a different
+            # size and both math gates before admitting a simple index.
+            from . import _notation
+
+            match = book.recognize(image)
+            if (match and match[1] >= .93 and match[0].split("_", 1)[0] in _notation.GREEK
+                    and re.fullmatch(r"\\[a-zA-Z]+_\{[a-zA-Z0-9]\}[.,;]?", match[0])):
+                h = 24 if image.height < 21 or image.height >= 30 else 36
+                if self.verifier._confirm(image, match[0], scale=h/image.height) >= .93:
+                    printed, pair = match, True
         if not printed or printed[1] < .90:
             return
         text, confidence = printed
+        # A partial derivative can resemble two letters of running text.
+        # In this narrow grammar printed() has independently verified the
+        # sign and the same complete expression at two different scales.
+        if _alphabet._CALCULUS.fullmatch(text) and confidence >= .96:
+            result.update(math=confidence, readings=[{"text": text, "confidence": confidence}])
+            return
+        if weak:
+            return
         compact = (confidence >= .975 and result["math"] >= .25 and
                    ("_" in text or "^" in text or r"\infty" in text
                     or re.fullmatch(r"[a-zA-Z][+<>=]\d{1,2}[.,;]?", text)))
-        if not (compact or text.count("_") + text.count("^") >= 2 or "(" in text or "!" in text
+        if not (compact or pair or text.startswith("‘") and text.endswith("’")
+                or text.count("_") + text.count("^") >= 2 or "(" in text or "!" in text
                 or r"\operatorname{" in text or (r"\{" in text and r"\}" in text)
                 or text.count(",") >= 2 or text.count("\\") >= 3):
             return
@@ -478,7 +502,7 @@ class InlineReader:
                                       *(r for r in readings if r["text"] != text)]
         for item, result in zip(batch, scripts, strict=True):
             if result["math"] < _engine.MATH_THRESHOLD:
-                self._retry_print(item, result)
+                self._retry_print(item, result, book)
                 if book is None:
                     continue
                 if result["math"] < _engine.MATH_THRESHOLD:
